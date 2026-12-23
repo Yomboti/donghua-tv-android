@@ -20,9 +20,14 @@ jobs:
           yes | sdkmanager --licenses || true
           sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
           ls "$ANDROID_HOME/platforms" || true
-      - name: Generate Gradle wrapper
+      - name: Download Gradle wrapper scripts
         run: |
-          if [ ! -f gradlew ]; then gradle wrapper --gradle-version 8.9; fi
+          mkdir -p gradle/wrapper
+          curl -sL -o gradlew https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradlew
+          curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.jar
+          curl -sL -o gradle/wrapper/gradle-wrapper.properties https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.properties
+          chmod +x gradlew
+          ls -la gradlew gradle/wrapper/
       - name: Build debug APK
         run: |
           chmod +x gradlew
