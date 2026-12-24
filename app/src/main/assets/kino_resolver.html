@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body><script>
+(function(){
+  const native = window.NativeBridge;
+  const parse = (s) => { try { return JSON.parse(s); } catch (_) { return {}; } };
+  const cryptoCall = (op, alg, params) => native.cryptoSync(op, alg, JSON.stringify(params || {}));
+  window.kino = {
+    fetch: async function(url, options) {
+      const r = parse(native.fetchSync(String(url), JSON.stringify(options || {})));
+      return {
+        status: Number(r.status || 0), ok: !!r.ok, headers: r.headers || {},
+        url: r.url || String(url),
+        text: async function(){ return String(r.body || ""); },
+        json: async function(){ return JSON.parse(String(r.body || "null")); }
+      };
+    },
+    crypto: {
+      encrypt: (alg, p) => cryptoCall("encrypt", alg, p),
+      decrypt: (alg, p) => cryptoCall("decrypt", alg, p),
+      hash: (alg, data, opts) => cryptoCall("hash", alg, Object.assign({data:data}, opts || {})),
+      pbkdf2: (alg, password, salt, iterations, keyLength, opts) =>
+        cryptoCall("pbkdf2", alg, Object.assign({password:password,salt:salt,iterations:iterations,keyLength:keyLength}, opts || {}))
+    },
+    cookies: { get: (url, name) => native.cookieGet(String(url), String(name)) },
+    storage: {
+      get: (key) => localStorage.getItem(String(key)),
+      set: (key, value) => localStorage.setItem(String(key), String(value)),
+      remove: (key) => localStorage.removeItem(String(key))
+    },
+    sleep: (ms) => new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0))),
+    log: (message) => native.log(String(message)),
+    error: (code, message, extra) => { const e = new Error(String(message || code)); e.code = code; if (extra) Object.assign(e, extra); return e; },
+    config: { get: () => null }
+  };
+})();
+</script>
+<script src="kino_resolver.js"></script>
+</body></html>
