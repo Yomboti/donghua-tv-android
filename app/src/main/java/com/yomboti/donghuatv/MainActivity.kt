@@ -206,7 +206,7 @@ fun serverRank(u: String): Int {
         h.contains("ok.ru") || h.contains("odnoklassniki") -> 0
         h.contains("rumble") -> 1
         h.contains("dailymotion") -> 2
-        h.contains("embedwish") || h.contains("streamhg") || h.contains("wish") -> 3
+        h.contains("embedwish") || h.contains("streamhg") || h.contains("wish") || h.contains("vidhide") || h.contains("filelions") || h.contains("dintezuvio") || h.contains("minochinos") -> 3
         h.contains("bysekoze") || h.contains("filemoon") || h.contains("fmoon") -> 4
         h.contains("morencius") -> 5
         h.contains("voe") -> 9
@@ -699,7 +699,7 @@ fun DonghuaApp() {
                                     val result = serverChecks[key] ?: "Sin probar"
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(serverLabel(u), color = Txt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(HosterEngine.label(u), color = Txt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             Text(result, color = when(result) { "Reproducción confirmada" -> Color(0xFF8BE99B); "No funciona" -> Acc; "Página abierta; vídeo no confirmado" -> Color(0xFFFFC266); else -> Mut }, fontSize = 10.sp)
                                         }
                                         TextButton(onClick = {
