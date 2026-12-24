@@ -54,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.net.HttpURLConnection
@@ -178,6 +179,19 @@ fun fuzzyScore(query: String, title: String): Int {
 fun hostOf(u: String): String {
     val h = u.removePrefix("https://").removePrefix("http://")
     return h.substringBefore("/").substringBefore("?")
+}
+fun serverLabel(u: String): String {
+    val h = hostOf(u).lowercase()
+    return when {
+        "ok.ru" in h || "odnoklassniki" in h -> "OK.ru"
+        "rumble" in h -> "Rumble"
+        "dailymotion" in h -> "Dailymotion"
+        "embedwish" in h || "streamwish" in h || "wish" in h -> "EmbedWish"
+        "bysekoze" in h || "filemoon" in h || "fmoon" in h -> "Filemoon"
+        "morencius" in h -> "Morencius"
+        "voe" in h -> "VOE"
+        else -> h
+    }
 }
 fun serverRank(u: String): Int {
     val h = hostOf(u).lowercase()
@@ -451,6 +465,9 @@ fun DonghuaApp() {
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf<String?>(null) }
+    var episodeRequestId by remember { mutableIntStateOf(0) }
+    var serverChecks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var checkerVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         try {
@@ -476,15 +493,17 @@ fun DonghuaApp() {
     }
 
     suspend fun loadEpisode(s: SeriesItem, n: Int) {
+        val requestId = ++episodeRequestId
         busy = true
         status = "Buscando el enlace del episodio…"
-        embedUrl = null
-        embedList = emptyList()
+        checkerVisible = false
+        serverChecks = emptyMap()
         try {
             val embeds = mutableListOf<String>()
             // SD primero: MD ha entregado HTML incompleto en algunas sesiones.
             if (s.sd.isNotEmpty() && n <= s.sdLe) embeds += sdEmbeds(s.sd, n)
             if (embeds.isEmpty() && s.md.isNotEmpty() && n <= s.mdLe) embeds += mdEmbeds(s.md, n)
+            if (requestId != episodeRequestId) return
             val sorted = sortEmbeds(embeds)
             embedList = sorted
             embedUrl = sorted.firstOrNull()
@@ -494,11 +513,11 @@ fun DonghuaApp() {
                 else "Enlace localizado; todavía falta confirmar que el vídeo reproduzca."
         } catch (e: Exception) {
             Diag.log("EP ${s.t} #$n ERROR ${e.javaClass.simpleName}: ${e.message}")
-            embedUrl = null
-            embedList = emptyList()
-            status = "No se pudo preparar este episodio. Revisa el diagnóstico."
+            if (requestId == episodeRequestId) {
+                status = "No se pudo preparar este episodio. Revisa el diagnóstico."
+            }
         } finally {
-            busy = false
+            if (requestId == episodeRequestId) busy = false
         }
     }
 
@@ -604,19 +623,47 @@ fun DonghuaApp() {
                     }) { url ->
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
-                    if (embedList.size > 1) {
-                        Text("Servidor:", color = Mut, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            embedList.forEachIndexed { idx, u ->
-                                FilterChip(
-                                    selected = u == embedUrl,
-                                    onClick = {
-                                embedUrl = u
-                                status = "Servidor seleccionado; reproducción no confirmada."
-                                Diag.log("Server selected host=${hostOf(u)}")
-                            },
-                                    label = { Text("Server ${idx + 1}") }
-                                )
+                    if (embedList.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Servidores encontrados: ${embedList.size}", color = Mut, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { checkerVisible = !checkerVisible }) {
+                                Text(if (checkerVisible) "Ocultar comprobador" else "Comprobar servidores", color = Acc2, fontSize = 12.sp)
+                            }
+                        }
+                        if (checkerVisible) {
+                            Column(
+                                Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("Prueba cada servidor. Marca «Funciona» solo cuando veas avanzar el vídeo.", color = Mut, fontSize = 11.sp)
+                                embedList.forEachIndexed { idx, u ->
+                                    val key = "${s.t}|$curEp|${hostOf(u)}"
+                                    val result = serverChecks[key] ?: "Sin probar"
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(serverLabel(u), color = Txt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(result, color = when(result) { "Reproducción confirmada" -> Color(0xFF8BE99B); "No funciona" -> Acc; "Página abierta; vídeo no confirmado" -> Color(0xFFFFC266); else -> Mut }, fontSize = 10.sp)
+                                        }
+                                        TextButton(onClick = {
+                                            embedUrl = u
+                                            serverChecks = serverChecks + (key to "Página abierta; vídeo no confirmado")
+                                            status = "Probando ${serverLabel(u)}: espera a ver si el vídeo avanza."
+                                            Diag.log("CHECK open ep=$curEp host=${hostOf(u)}")
+                                        }) { Text("Probar", fontSize = 11.sp) }
+                                        if (embedUrl == u) {
+                                            TextButton(onClick = {
+                                                serverChecks = serverChecks + (key to "Reproducción confirmada")
+                                                status = "Reproducción confirmada en ${serverLabel(u)}"
+                                                Diag.log("CHECK USER_CONFIRMED ep=$curEp host=${hostOf(u)}")
+                                            }) { Text("Funciona", color = Color(0xFF8BE99B), fontSize = 10.sp) }
+                                            TextButton(onClick = {
+                                                serverChecks = serverChecks + (key to "No funciona")
+                                                status = "${serverLabel(u)} marcado como fallo."
+                                                Diag.log("CHECK USER_FAILED ep=$curEp host=${hostOf(u)}")
+                                            }) { Text("Falla", color = Acc, fontSize = 10.sp) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
