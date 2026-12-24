@@ -108,7 +108,7 @@ object HosterEngine {
         val isHide = listOf("vidhide", "filelions", "lionsflix", "kravaxxa", "dintezuvio", "minochinos", "morencius").any { host.contains(it) }
         if (!isWish && !isHide) return@withContext null
         val origin = runCatching { URL(candidate.url).let { "${it.protocol}://${it.host}" } }.getOrDefault(candidate.referer)
-        val html = requestText(candidate.url, mapOf("Referer" to (candidate.referer.ifBlank { origin + "/" }), "User-Agent" to DESKTOP_UA)) ?: return@withContext null
+        val html = requestText(candidate.url, mapOf("Referer" to (origin + "/"), "User-Agent" to DESKTOP_UA)) ?: return@withContext null
         val scan = html + "\n" + unpackPage(html)
         val keys = if (isWish) listOf("hls4", "hls2", "hls3") else listOf("hls4", "hls2")
         var found: String? = null
