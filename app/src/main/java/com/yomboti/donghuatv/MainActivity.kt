@@ -669,6 +669,11 @@ fun DonghuaApp() {
                             Diag.log("AUTO-NEXT era el ultimo episodio")
                             status = "Serie terminada"
                         }
+                    }, onDirectMediaFound = { mediaUrl, headers ->
+                        Diag.log("WV MEDIA CAPTURE -> ${mediaUrl.take(120)}")
+                        embedUrl = mediaUrl
+                        playerHeaders = headers
+                        status = "Se detectó el flujo multimedia; cambiando al reproductor nativo."
                     }) { url ->
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
@@ -804,12 +809,13 @@ fun SeriesCard(item: SeriesItem, onClick: () -> Unit) {
 }
 
 @Composable
-fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, ep: Int, embeds: List<String>, mediaHeaders: Map<String, String> = emptyMap(), onEpisodeEnded: () -> Unit = {}, openExternal: (String) -> Unit) {
+fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, ep: Int, embeds: List<String>, mediaHeaders: Map<String, String> = emptyMap(), onEpisodeEnded: () -> Unit = {}, onDirectMediaFound: (String, Map<String, String>) -> Unit = { _, _ -> }, openExternal: (String) -> Unit) {
     val ctx = LocalContext.current
     val activity = ctx as? Activity
     var webView by remember { mutableStateOf<android.webkit.WebView?>(null) }
     var autoNext by remember { mutableStateOf(true) }
     var nextFiredFor by remember { mutableStateOf<String?>(null) }
+    var capturedMediaFor by remember { mutableStateOf<String?>(null) }
     var playbackStarted by remember { mutableStateOf(false) }
     var pageLoading by remember { mutableStateOf(embedUrl != null) }
     var pageProgress by remember { mutableIntStateOf(0) }
@@ -941,40 +947,61 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
         }
     }
     LaunchedEffect(embedUrl, autoNext) {
-        if (embedUrl == null || !autoNext) return@LaunchedEffect
-        Diag.log("AUTO-NEXT vigilando fin de episodio (cada 2.5s)")
+        if (embedUrl == null || isDirectMedia) return@LaunchedEffect
+        Diag.log("WV vigilando reproducción, flujo multimedia y fin de episodio (cada 2.5s)")
         while (isActive) {
             delay(2500)
             val wv = webView ?: continue
             val script = """
                 (function() {
                   try {
+                    var state = 'waiting';
+                    var src = '';
                     var v = document.querySelector('video');
                     if (v) {
-                      if (v.ended) return 'ended';
-                      if (!v.paused && !v.seeking && v.readyState >= 2 && v.currentTime > 0.5) return 'playing';
+                      src = v.currentSrc || v.src || '';
+                      if (v.ended) state = 'ended';
+                      else if (!v.paused && !v.seeking && v.readyState >= 2 && v.currentTime > 0.5) state = 'playing';
                     }
                     try {
                       var j = window.jwplayer && jwplayer();
                       if (j && j.getState) {
-                        var state = j.getState();
-                        if (state === 'complete') return 'ended';
-                        if (state === 'playing') return 'playing';
+                        var s = j.getState();
+                        if (s === 'complete') state = 'ended';
+                        else if (s === 'playing') state = 'playing';
+                        if (j.getPlaylistItem) {
+                          var item = j.getPlaylistItem();
+                          if (item && item.file && (!src || src.indexOf('blob:') === 0)) src = item.file;
+                        }
                       }
                     } catch (e) {}
                     try {
                       var dm = window.DM && DM.player;
-                      if (dm && dm.ended === true) return 'ended';
-                      if (dm && (dm.isPlaying === true || dm.playing === true)) return 'playing';
+                      if (dm && dm.ended === true) state = 'ended';
+                      if (dm && (dm.isPlaying === true || dm.playing === true)) state = 'playing';
                     } catch (e) {}
-                    return 'waiting';
-                  } catch (e) { return 'waiting'; }
+                    return state + '|' + src;
+                  } catch (e) { return 'waiting|'; }
                 })()
             """.trimIndent()
             wv.evaluateJavascript(script) { result ->
-                val state = (result ?: "").trim().removeSurrounding("\"")
+                val value = runCatching { org.json.JSONTokener(result ?: "").nextValue() as? String }.getOrNull()
+                    ?: (result ?: "").trim().removeSurrounding("\\\"")
+                val parts = value.split("|", limit = 2)
+                val state = parts.getOrNull(0).orEmpty()
+                val source = parts.getOrNull(1).orEmpty()
                 if (state == "playing") playbackStarted = true
-                if (state == "ended" && playbackStarted && nextFiredFor != embedUrl) {
+                if (source.startsWith("http", true) &&
+                    (source.substringBefore("?").endsWith(".m3u8", true) ||
+                     source.substringBefore("?").endsWith(".mp4", true) ||
+                     source.substringBefore("?").endsWith(".mpd", true)) &&
+                    capturedMediaFor != embedUrl
+                ) {
+                    capturedMediaFor = embedUrl
+                    val referer = runCatching { URL(embedUrl).let { "${it.protocol}://${it.host}/" } }.getOrDefault("https://www.mundodonghua.com/")
+                    onDirectMediaFound(source, mapOf("Referer" to referer, "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"))
+                }
+                if (state == "ended" && playbackStarted && autoNext && nextFiredFor != embedUrl) {
                     nextFiredFor = embedUrl
                     Diag.log("AUTO-NEXT fin detectado después de iniciar reproducción")
                     onEpisodeEnded()
