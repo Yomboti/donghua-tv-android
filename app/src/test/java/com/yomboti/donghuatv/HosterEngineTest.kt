@@ -27,4 +27,16 @@ class HosterEngineTest {
         val found = HosterEngine.parseMundoDonghua(html)
         assertTrue(found.any { it.url == "https://voe.sx/e/xyz" })
     }
+    @Test
+    fun labelsAdditionalKinoResolverHosts() {
+        assertEquals("VOE", HosterEngine.label("https://voe.sx/e/abc"))
+        assertEquals("StreamTape", HosterEngine.label("https://streamtape.com/e/abc"))
+        assertEquals("MP4Upload", HosterEngine.label("https://www.mp4upload.com/embed-abc.html"))
+        assertEquals("Vidoza", HosterEngine.label("https://vidoza.net/video/abc"))
+        assertEquals("VidMoly", HosterEngine.label("https://vidmoly.to/embed-abc.html"))
+        assertEquals("Fastream", HosterEngine.label("https://fastream.to/e/abc"))
+        assertEquals("MixDrop", HosterEngine.label("https://mixdrop.co/e/abc"))
+        assertEquals("DoodStream", HosterEngine.label("https://dood.la/e/abc"))
+    }
+
 }
