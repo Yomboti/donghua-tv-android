@@ -625,7 +625,7 @@ fun DonghuaApp() {
                             }
                             val test = DirectStream(stream.url, mime, stream.headers, stream.server)
                             val probe = HosterEngine.probeMedia(test)
-                            Diag.log("KINO MEDIA_PROBE ${stream.server} kind=${stream.kind} HTTP=${probe.status} ok=${probe.reachable}")
+                            Diag.log("KINO MEDIA_PROBE ${stream.server} kind=${stream.kind} HTTP=${probe.status} ok=${probe.reachable} detail=${probe.message}")
                             if (probe.reachable) { chosen = test; break }
                         }
                     }
@@ -966,13 +966,24 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
-                    playbackStarted = true
                     pageLoading = false
-                    Diag.log("MEDIA3 READY: stream preparado")
+                    Diag.log("MEDIA3 READY: flujo preparado; esperando reproducción real")
                 } else if (playbackState == Player.STATE_ENDED && autoNext) {
                     Diag.log("MEDIA3 ENDED: fin multimedia confirmado")
                     onEpisodeEnded()
                 }
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    playbackStarted = true
+                    pageLoading = false
+                    Diag.log("MEDIA3 PLAYING: reproducción activa")
+                } else {
+                    Diag.log("MEDIA3 PLAYING=false")
+                }
+            }
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                Diag.log("MEDIA3 VIDEO_SIZE ${videoSize.width}x${videoSize.height}")
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 pageError = "Error de reproducción multimedia: ${error.errorCodeName}"
@@ -1058,11 +1069,15 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
         nextFiredFor = null
         capturedMediaFor = null
         if (embedUrl != null) {
+            if (isDirectMedia) {
+                Diag.log("MEDIA3 load started; WebView timeout disabled for direct stream")
+                return@LaunchedEffect
+            }
             Diag.log("PLAYER page load started")
             delay(30000)
-            if (pageLoading) {
+            if (pageLoading && !playbackStarted) {
                 pageLoading = false
-                pageError = "El servidor no terminó de cargar en 30 segundos. No se ha confirmado reproducción."
+                pageError = "El reproductor web no terminó de cargar en 30 segundos. No se ha confirmado reproducción."
                 Diag.log("WV TIMEOUT 30000ms url=${embedUrl.take(100)}")
             }
         }
