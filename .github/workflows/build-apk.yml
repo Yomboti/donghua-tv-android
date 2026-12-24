@@ -52,7 +52,7 @@ jobs:
       - name: Build APKs
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
