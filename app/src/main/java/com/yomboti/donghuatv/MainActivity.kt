@@ -986,7 +986,7 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
             """.trimIndent()
             wv.evaluateJavascript(script) { result ->
                 val value = runCatching { org.json.JSONTokener(result ?: "").nextValue() as? String }.getOrNull()
-                    ?: (result ?: "").trim().removeSurrounding("\\\"")
+                    ?: (result ?: "").trim().removeSurrounding("\"")
                 val parts = value.split("|", limit = 2)
                 val state = parts.getOrNull(0).orEmpty()
                 val source = parts.getOrNull(1).orEmpty()
