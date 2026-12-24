@@ -609,7 +609,7 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                             override fun onReceivedHttpError(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?, errorResponse: android.webkit.WebResourceResponse?) {
                                 val bodyTxt = try {
                                     val st = errorResponse?.data?.readBytes()?.toString(Charsets.UTF_8) ?: ""
-                                    st.replace("\s+", " ").take(160)
+                                    st.replace(Regex("\\s+"), " ").take(160)
                                 } catch (_: Throwable) { "" }
                                 Diag.log("WV HTTP ${errorResponse?.statusCode} @ ${request?.url?.toString()?.take(90)} body=$bodyTxt")
                             }
