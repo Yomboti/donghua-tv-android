@@ -465,6 +465,23 @@ class MainActivity : ComponentActivity() {
 fun DonghuaApp() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activity = ctx as? Activity
+    val resolverRuntime = remember(activity) { activity?.let { KinoResolverRuntime(it) } }
+    DisposableEffect(resolverRuntime) {
+        val root = activity?.window?.decorView as? ViewGroup
+        val engineView = resolverRuntime?.webView
+        if (root != null && engineView != null && engineView.parent == null) {
+            engineView.visibility = View.VISIBLE
+            engineView.alpha = 0f
+            engineView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            root.addView(engineView, FrameLayout.LayoutParams(1, 1))
+            resolverRuntime.start()
+        }
+        onDispose {
+            if (root != null && engineView != null) root.removeView(engineView)
+            resolverRuntime?.close()
+        }
+    }
     var catalog by remember { mutableStateOf<List<SeriesItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
@@ -533,7 +550,7 @@ fun DonghuaApp() {
             embedList = sorted
             var direct: DirectStream? = null
             var directCandidateUrl: String? = null
-            // Direct extraction is attempted only for supported inline hosters; JS-gated players stay in WebView.
+            // Run the full upstream inline resolver first; keep the previous native adapters as a fallback.
             for (url in sorted) {
                 if (requestId != episodeRequestId) return
                 val candidate = HosterCandidate(
@@ -542,18 +559,41 @@ fun DonghuaApp() {
                     referer = if (url.contains("ok.ru") || url.contains("rumble") || url.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
                 )
                 try {
-                    val resolved = HosterEngine.resolveDirect(candidate)
-                    if (resolved != null) {
-                        val mediaProbe = HosterEngine.probeMedia(resolved)
-                        Diag.log("RESOLVER MEDIA_PROBE ${candidate.label} HTTP=${mediaProbe.status} ok=${mediaProbe.reachable}")
-                        if (mediaProbe.reachable) {
-                            direct = resolved
-                            directCandidateUrl = url
-                            break
+                    var chosen: DirectStream? = null
+                    val resolvedAll = resolverRuntime?.let { runtime ->
+                        runCatching { runtime.resolve(url, candidate.referer) }.getOrElse {
+                            Diag.log("KINO RESOLVER ${candidate.label} ERROR ${it.javaClass.simpleName}: ${it.message}")
+                            null
                         }
-                    } else {
-                        Diag.log("RESOLVER ${candidate.label}: sin flujo directo; conserva reproductor embebido")
                     }
+                    if (resolvedAll != null) {
+                        Diag.log("KINO RESOLVER ${candidate.label} streams=${resolvedAll.streams.size} error=${resolvedAll.error ?: "none"}")
+                        for (stream in resolvedAll.streams) {
+                            val mime = when (stream.kind.lowercase()) {
+                                "hls" -> "application/vnd.apple.mpegurl"
+                                "dash" -> "application/dash+xml"
+                                else -> "video/mp4"
+                            }
+                            val test = DirectStream(stream.url, mime, stream.headers, stream.server)
+                            val probe = HosterEngine.probeMedia(test)
+                            Diag.log("KINO MEDIA_PROBE ${stream.server} kind=${stream.kind} HTTP=${probe.status} ok=${probe.reachable}")
+                            if (probe.reachable) { chosen = test; break }
+                        }
+                    }
+                    if (chosen == null) {
+                        val legacy = HosterEngine.resolveDirect(candidate)
+                        if (legacy != null) {
+                            val probe = HosterEngine.probeMedia(legacy)
+                            Diag.log("LEGACY MEDIA_PROBE ${candidate.label} HTTP=${probe.status} ok=${probe.reachable}")
+                            if (probe.reachable) chosen = legacy
+                        }
+                    }
+                    if (chosen != null) {
+                        direct = chosen
+                        directCandidateUrl = url
+                        break
+                    }
+                    Diag.log("RESOLVER ${candidate.label}: sin flujo directo reproducible; conserva WebView")
                 } catch (e: Exception) {
                     Diag.log("RESOLVER ${candidate.label} ERROR ${e.javaClass.simpleName}: ${e.message}")
                 }
@@ -562,7 +602,7 @@ fun DonghuaApp() {
             if (direct != null) {
                 selectedServerUrl = directCandidateUrl
                 embedUrl = direct.url
-                playerHeaders = direct.headers
+                playerHeaders = direct.headers + ("__mime" to direct.mimeType)
                 Diag.log("RESOLVER DIRECT ${direct.server} -> ${direct.mimeType} ${direct.url.take(110)}")
                 status = "Enlace multimedia directo localizado en ${direct.server}; verificando reproducción."
             } else {
@@ -842,10 +882,11 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
     var fullScreen by remember { mutableStateOf(false) }
     var previousSystemUi by remember { mutableIntStateOf(0) }
     var previousWindowFlags by remember { mutableIntStateOf(activity?.window?.attributes?.flags ?: 0) }
-    val isDirectMedia = embedUrl?.substringBefore("?")?.lowercase()?.let { it.endsWith(".m3u8") || it.endsWith(".mp4") || it.endsWith(".mpd") } == true
+    val resolvedMime = mediaHeaders["__mime"]
+    val isDirectMedia = resolvedMime != null || embedUrl?.substringBefore("?")?.lowercase()?.let { it.endsWith(".m3u8") || it.endsWith(".mp4") || it.endsWith(".mpd") } == true
     val directPlayer = remember(embedUrl, mediaHeaders) {
         if (!isDirectMedia) null else {
-            val requestHeaders = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36") + mediaHeaders
+            val requestHeaders = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36") + mediaHeaders.filterKeys { !it.startsWith("__") }
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
                 .setDefaultRequestProperties(requestHeaders)
@@ -879,10 +920,15 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
     }
     LaunchedEffect(directPlayer, embedUrl) {
         if (directPlayer != null && embedUrl != null) {
-            val mime = when {
-                embedUrl.substringBefore("?").endsWith(".m3u8", true) -> MimeTypes.APPLICATION_M3U8
-                embedUrl.substringBefore("?").endsWith(".mpd", true) -> MimeTypes.APPLICATION_MPD
-                else -> MimeTypes.VIDEO_MP4
+            val mime = when (resolvedMime) {
+                "application/vnd.apple.mpegurl" -> MimeTypes.APPLICATION_M3U8
+                "application/dash+xml" -> MimeTypes.APPLICATION_MPD
+                "video/mp4" -> MimeTypes.VIDEO_MP4
+                else -> when {
+                    embedUrl.substringBefore("?").endsWith(".m3u8", true) -> MimeTypes.APPLICATION_M3U8
+                    embedUrl.substringBefore("?").endsWith(".mpd", true) -> MimeTypes.APPLICATION_MPD
+                    else -> MimeTypes.VIDEO_MP4
+                }
             }
             directPlayer.setMediaItem(MediaItem.Builder().setUri(embedUrl).setMimeType(mime).build())
             directPlayer.prepare()
