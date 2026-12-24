@@ -30,7 +30,7 @@ object HosterEngine {
     private const val MD = "https://www.mundodonghua.com/"
     private const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     private const val MAX_HTML = 2 * 1024 * 1024
-    private val packerCall = Regex("""}\s*\(\s*'((?:\\'|[^'])*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'((?:\\'|[^'])*)'\.split\('\|'\)""", RegexOption.DOT_MATCHES_ALL)
+    private val packerCall = Regex("""\}\s*(\s*'((?:\\'|[^'])*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'((?:\\'|[^'])*)'\.split\('\|'\)""", RegexOption.DOT_MATCHES_ALL)
     private val alpha = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     fun label(url: String): String {
         val h = runCatching { URL(url).host.lowercase(Locale.ROOT).removePrefix("www.") }.getOrDefault(url)
