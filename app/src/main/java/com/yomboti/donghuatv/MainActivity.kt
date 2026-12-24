@@ -505,9 +505,16 @@ fun DonghuaApp() {
             .sortedByDescending { it.second }.map { it.first }
     }
 
+    var episodeJob by remember { mutableStateOf<Job?>(null) }
+    fun requestEpisode(s: SeriesItem, n: Int) {
+        episodeJob?.cancel()
+        episodeJob = requestEpisode(s, n)
+    }
     fun openSeries(s: SeriesItem) {
+        episodeJob?.cancel()
+        episodeRequestId++
         selected = s; curEp = 1
-        embedUrl = null; embedList = emptyList(); status = "Elige un episodio"
+        embedUrl = null; embedList = emptyList(); playerHeaders = emptyMap(); status = "Elige un episodio"
     }
 
     suspend fun loadEpisode(s: SeriesItem, n: Int) {
@@ -563,7 +570,7 @@ fun DonghuaApp() {
             if (requestId == episodeRequestId) busy = false
         }
     }
-    BackHandler(selected != null) { selected = null }
+    BackHandler(selected != null) { episodeJob?.cancel(); episodeRequestId++; selected = null }
 
     Scaffold(
         containerColor = Bg,
@@ -657,7 +664,7 @@ fun DonghuaApp() {
                             val nxt = curEp + 1
                             Diag.log("AUTO-NEXT episodio $curEp termino -> cargando $nxt")
                             curEp = nxt
-                            scope.launch { loadEpisode(s, nxt) }
+                            requestEpisode(s, nxt)
                         } else {
                             Diag.log("AUTO-NEXT era el ultimo episodio")
                             status = "Serie terminada"
