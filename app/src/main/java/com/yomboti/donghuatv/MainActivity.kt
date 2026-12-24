@@ -1071,6 +1071,16 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
         if (embedUrl != null) {
             if (isDirectMedia) {
                 Diag.log("MEDIA3 load started; WebView timeout disabled for direct stream")
+                delay(30000)
+                if (!playbackStarted) {
+                    pageLoading = false
+                    pageError = if (directPlayer?.playbackState == Player.STATE_READY) {
+                        "Media3 preparó el flujo, pero no confirmó que comenzara la reproducción."
+                    } else {
+                        "Media3 no pudo preparar el flujo en 30 segundos."
+                    }
+                    Diag.log("MEDIA3 TIMEOUT 30000ms state=${directPlayer?.playbackState} url=${embedUrl.take(100)}")
+                }
                 return@LaunchedEffect
             }
             Diag.log("PLAYER page load started")
