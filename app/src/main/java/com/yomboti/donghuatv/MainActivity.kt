@@ -561,8 +561,17 @@ fun DonghuaApp() {
         }.getOrDefault(serverChecks)
         try {
             val embeds = mutableListOf<String>()
-            if (s.sd.isNotEmpty() && n <= s.sdLe) embeds += sdEmbeds(s.sd, n)
-            if (s.md.isNotEmpty() && n <= s.mdLe) embeds += mdEmbeds(s.md, n)
+            val embedReferers = mutableMapOf<String, String>()
+            if (s.sd.isNotEmpty() && n <= s.sdLe) {
+                val found = sdEmbeds(s.sd, n)
+                embeds += found
+                found.forEach { embedReferers[it] = sdEpUrl(s.sd, n) }
+            }
+            if (s.md.isNotEmpty() && n <= s.mdLe) {
+                val found = mdEmbeds(s.md, n)
+                embeds += found
+                found.forEach { embedReferers[it] = mdEpUrl(s.md, n) }
+            }
             if (requestId != episodeRequestId) return
             val sorted = sortEmbeds(embeds)
             embedList = sorted
@@ -574,7 +583,7 @@ fun DonghuaApp() {
                 val candidate = HosterCandidate(
                     url = url,
                     label = HosterEngine.label(url),
-                    referer = if (url.contains("ok.ru") || url.contains("rumble") || url.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
+                    referer = embedReferers[url] ?: if (url.contains("ok.ru") || url.contains("rumble") || url.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
                 )
                 try {
                     var chosen: DirectStream? = null
