@@ -544,6 +544,7 @@ fun DonghuaApp() {
                 try {
                     direct = HosterEngine.resolveDirect(candidate)
                     if (direct != null) { directCandidateUrl = url; break }
+                    Diag.log("RESOLVER ${candidate.label}: sin flujo directo; conserva reproductor embebido")
                 } catch (e: Exception) {
                     Diag.log("RESOLVER ${candidate.label} ERROR ${e.javaClass.simpleName}: ${e.message}")
                 }
