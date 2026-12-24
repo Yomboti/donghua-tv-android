@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.mutableStateListOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -159,6 +160,18 @@ fun fuzzyScore(query: String, title: String): Int {
     return score
 }
 
+// ---------- Log de diagnóstico visible ----------
+object Diag {
+    val lines = mutableStateListOf<String>()
+    fun log(msg: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
+        lines.add("[$t] $msg")
+        if (lines.size > 120) lines.removeAt(0)
+        try { android.util.Log.d("DonghuaDiag", msg) } catch (_: Throwable) {}
+    }
+    fun dump(): String = lines.joinToString("\n")
+}
+
 // ---------- Carga del catálogo ----------
 suspend fun loadCatalog(ctx: android.content.Context): List<SeriesItem> = withContext(Dispatchers.IO) {
     val raw = ctx.assets.open("catalog.json").bufferedReader().readText()
@@ -225,6 +238,7 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
     val body = try { c.inputStream.bufferedReader().readText() } catch (e: Exception) {
         try { c.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
     }
+    Diag.log("GET $url -> $code (${body.length} bytes)")
     val hdrs = mutableMapOf<String, String>()
     c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.joinToString(", ") }
     hdrs["__code__"] = code.toString()
@@ -233,15 +247,20 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
 }
 
 suspend fun mdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatchers.IO) {
-    try { extractMdEmbeds(httpGet(mdEpUrl(slug, n)).first) } catch (e: Exception) { emptyList() }
+    try {
+        val html = httpGet(mdEpUrl(slug, n)).first
+        val out = extractMdEmbeds(html)
+        Diag.log("MD ep$n embeds=${out.size} " + out.take(2).joinToString(" | "))
+        out
+    } catch (e: Exception) { Diag.log("MD ep$n ERROR ${e.message}"); emptyList() }
 }
 
 suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatchers.IO) {
     try {
         val epUrl = sdEpUrl(slug, n)
         val (html, hdrs) = httpGet(epUrl)
-        val csrf = Regex("""name="csrf-token" content="([^"]+)"""").find(html)?.groupValues?.get(1) ?: return@withContext emptyList()
-        val vid = Regex("""data-video-id="(\d+)"""").find(html)?.groupValues?.get(1) ?: return@withContext emptyList()
+        val csrf = Regex("""name="csrf-token" content="([^"]+)"""").find(html)?.groupValues?.get(1) ?: run { Diag.log("SD ep$n sin CSRF"); return@withContext emptyList() }
+        val vid = Regex("""data-video-id="(\d+)"""").find(html)?.groupValues?.get(1) ?: run { Diag.log("SD ep$n sin video-id"); return@withContext emptyList() }
         val cookieRaw = hdrs["set-cookie"] ?: ""
         val cookie = cookieRaw.split(", ").map { it.substringBefore(";") }.filter { it.contains("=") }.joinToString("; ")
         val out = mutableListOf<String>()
@@ -261,10 +280,12 @@ suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
                 conn.outputStream.use { it.write(body.toByteArray()) }
                 val resp = conn.inputStream.bufferedReader().readText()
                 val emb = Regex(""""embed_url"\s*:\s*"([^"]+)"""").find(resp)?.groupValues?.get(1)
+                Diag.log("SD server$idx -> " + (emb?.take(70) ?: "sin embed"))
                 if (emb != null) out.add(emb.replace("\\/", "/"))
                 conn.disconnect()
-            } catch (_: Exception) {}
+            } catch (e: Exception) { Diag.log("SD server$idx ERROR ${e.message}") }
         }
+        Diag.log("SD ep$n embeds=${out.size}")
         out
     } catch (e: Exception) { emptyList() }
 }
@@ -320,6 +341,7 @@ fun DonghuaApp() {
         if (embeds.isEmpty() && s.sd.isNotEmpty()) embeds += sdEmbeds(s.sd, n)
         embedList = embeds
         embedUrl = embeds.firstOrNull()
+        Diag.log("EP ${s.t} #$n total=${embeds.size} primero=${embeds.firstOrNull()?.take(80) ?: "NINGUNO"}")
         status = if (embeds.isEmpty()) "Sin reproductor directo: abre el episodio en el navegador." else "Reproductor listo"
         busy = false
     }
@@ -423,6 +445,21 @@ fun DonghuaApp() {
                             }
                         }
                     }
+                    if (Diag.lines.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Log de diagnóstico", color = Mut, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Button(onClick = {
+                                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("donghua-log", Diag.dump()))
+                            }, colors = ButtonDefaults.buttonColors(containerColor = Panel2), shape = RoundedCornerShape(8.dp)) { Text("Copiar log", fontSize = 11.sp) }
+                        }
+                        Column(
+                            Modifier.fillMaxWidth().height(110.dp).background(Color(0xFF0A0A14), RoundedCornerShape(10.dp))
+                                .padding(8.dp).verticalScroll(rememberScrollState())
+                        ) {
+                            Diag.lines.forEach { Text(it, color = Color(0xFF8BE99B), fontSize = 10.sp, lineHeight = 13.sp) }
+                        }
+                    }
                     Text(
                         "Episodios 1–${s.le} verificados · Toca uno para cargarlo aquí, sin salir.",
                         color = Mut, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
@@ -499,11 +536,30 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                         settings.setSupportZoom(true)
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
-                        webViewClient = android.webkit.WebViewClient()
-                        loadUrl(embedUrl)
+                        webViewClient = object : android.webkit.WebViewClient() {
+                            override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                Diag.log("WV start ${url?.take(90)}")
+                            }
+                            override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                Diag.log("WV finish ${url?.take(90)}")
+                            }
+                            @Suppress("OVERRIDE_DEPRECATION")
+                            override fun onReceivedError(view: android.webkit.WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                                Diag.log("WV error $errorCode $description @ ${failingUrl?.take(90)}")
+                            }
+                            override fun onReceivedHttpError(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?, errorResponse: android.webkit.WebResourceResponse?) {
+                                Diag.log("WV HTTP ${errorResponse?.statusCode} @ ${request?.url?.toString()?.take(90)}")
+                            }
+                        }
+                        val ref = if (embedUrl.contains("ok.ru") || embedUrl.contains("rumble") || embedUrl.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
+                        Diag.log("WV load $embedUrl ref=$ref")
+                        loadUrl(embedUrl, mapOf("Referer" to ref))
                     }
                 }, update = { wv ->
-                    if (wv.url != embedUrl) wv.loadUrl(embedUrl)
+                    if (wv.url != embedUrl) {
+                        Diag.log("WV update -> $embedUrl")
+                        wv.loadUrl(embedUrl, mapOf("Referer" to "https://seriesdonghua.com/"))
+                    }
                 }, modifier = Modifier.fillMaxSize())
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
