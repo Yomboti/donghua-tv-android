@@ -2,6 +2,7 @@ package com.yomboti.donghuatv
 
 import android.app.Activity
 import android.content.Intent
+import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -210,6 +211,14 @@ fun serverRank(u: String): Int {
         h.contains("bysekoze") || h.contains("filemoon") || h.contains("fmoon") -> 4
         h.contains("morencius") -> 5
         h.contains("voe") -> 9
+        h.contains("mp4upload") || h.contains("vidoza") || h.contains("uqload") || h.contains("vidmoly") ||
+            h.contains("streamvid") || h.contains("fastream") || h.contains("streamhide") ||
+            h.contains("supervideo") || h.contains("vimeos") || h.contains("goodstream") ||
+            h.contains("nupload") || h.contains("mixdrop") || h.contains("wolfstream") ||
+            h.contains("lulustream") || h.contains("gamovideo") || h.contains("sendvid") ||
+            h.contains("vidguard") || h.contains("vidara") || h.contains("yandex") ||
+            h.contains("area-documental") || h.contains("abyssplayer") || h.contains("hubcloud") ||
+            h.contains("turboembed") || h.contains("streamtape") -> 2
         else -> 6
     }
 }
@@ -438,6 +447,15 @@ suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
     }
 }
 
+fun findActivity(context: android.content.Context): Activity? {
+    var current: android.content.Context? = context
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
 // ---------- Main ----------
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -465,7 +483,7 @@ class MainActivity : ComponentActivity() {
 fun DonghuaApp() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val activity = ctx as? Activity
+    val activity = remember(ctx) { findActivity(ctx) }
     val resolverRuntime = remember(activity) { activity?.let { KinoResolverRuntime(it) } }
     DisposableEffect(resolverRuntime) {
         val root = activity?.window?.decorView as? ViewGroup
