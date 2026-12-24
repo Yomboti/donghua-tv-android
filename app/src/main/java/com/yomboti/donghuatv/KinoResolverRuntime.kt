@@ -24,7 +24,6 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CompletableDeferred
@@ -38,7 +37,7 @@ class KinoResolverRuntime(context:Context) {
  private val main=Handler(Looper.getMainLooper())
  private val ready=CompletableDeferred<Unit>()
  private val seq=AtomicInteger(1)
- private val pending=ConcurrentHashMap<Int,Continuation<JSONObject>>()
+ private val pending=ConcurrentHashMap<Int,kotlinx.coroutines.CancellableContinuation<JSONObject>>()
  private val bridge=Bridge()
  private var started=false
  @SuppressLint("SetJavaScriptEnabled")
