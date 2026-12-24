@@ -523,6 +523,26 @@ fun DonghuaApp() {
     }
     var checkerVisible by remember { mutableStateOf(false) }
 
+    // Guarda el último título y episodio para recuperar el punto al volver a abrir la app.
+    val watchPrefs = remember(ctx) { ctx.getSharedPreferences("watch_progress", android.content.Context.MODE_PRIVATE) }
+    LaunchedEffect(catalog) {
+        if (catalog.isNotEmpty() && selected == null) {
+            val savedTitle = watchPrefs.getString("series_title", null)
+            val savedEpisode = watchPrefs.getInt("episode_number", 1).coerceAtLeast(1)
+            val savedSeries = catalog.firstOrNull { it.t == savedTitle }
+            if (savedSeries != null) {
+                selected = savedSeries
+                curEp = savedEpisode.coerceAtMost(savedSeries.le.coerceAtLeast(1))
+                status = "Último episodio guardado. Pulsa el número para continuar."
+                Diag.log("WATCH_RESUME ${savedSeries.t} ep=$curEp (sin reproducción automática)")
+            }
+        }
+    }
+    fun saveWatchPosition(s: SeriesItem, n: Int) {
+        watchPrefs.edit().putString("series_title", s.t).putInt("episode_number", n).apply()
+        Diag.log("WATCH_SAVE ${s.t} ep=$n")
+    }
+
     LaunchedEffect(Unit) {
         try {
             catalog = loadCatalog(ctx)
@@ -546,11 +566,13 @@ fun DonghuaApp() {
         episodeJob?.cancel()
         episodeRequestId++
         selected = s; curEp = 1
+        saveWatchPosition(s, 1)
         embedUrl = null; embedList = emptyList(); playerHeaders = emptyMap(); selectedServerUrl = null; status = "Elige un episodio"
     }
 
     suspend fun loadEpisode(s: SeriesItem, n: Int) {
         val requestId = ++episodeRequestId
+        saveWatchPosition(s, n)
         busy = true
         status = "Buscando servidores y preparando reproducción…"
         selectedServerUrl = null
@@ -745,6 +767,7 @@ fun DonghuaApp() {
                             val nxt = curEp + 1
                             Diag.log("AUTO-NEXT episodio $curEp termino -> cargando $nxt")
                             curEp = nxt
+                            saveWatchPosition(s, nxt)
                             requestEpisode(s, nxt)
                         } else {
                             Diag.log("AUTO-NEXT era el ultimo episodio")
@@ -853,7 +876,7 @@ fun DonghuaApp() {
                             Box(
                                 Modifier.height(48.dp)
                                     .background(if (on) Acc else Panel, RoundedCornerShape(12.dp))
-                                    .clickable { curEp = n; scope.launch { loadEpisode(s, n) } },
+                                    .clickable { curEp = n; saveWatchPosition(s, n); scope.launch { loadEpisode(s, n) } },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text("$n", color = if (on) Color.White else Txt, fontWeight = FontWeight.Bold)
