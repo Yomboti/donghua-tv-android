@@ -273,7 +273,7 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
     } else raw
     val body = bodyBytes.toString(Charsets.UTF_8)
     val declaredLen = try { c.contentLengthLong } catch (_: Throwable) { -1L }
-    Diag.log("GET $url -> $code (${body.length} bytes) lenCabecera=$declaredLen packer=${body.count("eval(function(p,a,c,k,e,d)")}")
+    Diag.log("GET $url -> $code (${body.length} bytes) lenCabecera=$declaredLen packer=${body.split("eval(function(p,a,c,k,e,d)").size - 1}")
     val hdrs = mutableMapOf<String, String>()
     c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.joinToString(", ") }
     hdrs["__code__"] = code.toString()
