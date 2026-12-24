@@ -257,8 +257,10 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
     val c = URL(url).openConnection() as HttpURLConnection
     c.instanceFollowRedirects = true
     c.connectTimeout = 15000; c.readTimeout = 20000
-    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36")
+    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
     c.setRequestProperty("Accept-Encoding", "identity")
+    c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+    c.setRequestProperty("Accept-Language", "es-CU,es;q=0.9,en;q=0.8")
     headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
     val code = c.responseCode
     val raw: ByteArray = try { c.inputStream.readBytes() } catch (e: Exception) {
@@ -270,7 +272,8 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
         catch (e: Exception) { Diag.log("gzip ERROR ${e.message}"); raw }
     } else raw
     val body = bodyBytes.toString(Charsets.UTF_8)
-    Diag.log("GET $url -> $code (${body.length} bytes)")
+    val declaredLen = try { c.contentLengthLong } catch (_: Throwable) { -1L }
+    Diag.log("GET $url -> $code (${body.length} bytes) lenCabecera=$declaredLen packer=${body.count("eval(function(p,a,c,k,e,d)")}")
     val hdrs = mutableMapOf<String, String>()
     c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.joinToString(", ") }
     hdrs["__code__"] = code.toString()
@@ -279,12 +282,19 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
 }
 
 suspend fun mdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatchers.IO) {
-    try {
-        val html = httpGet(mdEpUrl(slug, n)).first
-        val out = extractMdEmbeds(html)
-        Diag.log("MD ep$n embeds=${out.size} " + out.take(2).joinToString(" | "))
-        out
-    } catch (e: Exception) { Diag.log("MD ep$n ERROR ${e.message}"); emptyList() }
+    var lastOut: List<String> = emptyList()
+    for (attempt in 1..3) {
+        try {
+            val html = httpGet(mdEpUrl(slug, n)).first
+            val out = extractMdEmbeds(html)
+            Diag.log("MD ep$n intento$attempt embeds=${out.size} " + out.take(2).joinToString(" | "))
+            if (out.isNotEmpty()) return@withContext out
+            lastOut = out
+            if (attempt < 3) { Diag.log("MD ep$n pagina corta (${html.length} bytes), reintentando..."); delay(700) }
+        } catch (e: Exception) { Diag.log("MD ep$n intento$attempt ERROR ${e.message}") }
+    }
+    Diag.log("MD ep$n SIN embeds tras 3 intentos")
+    lastOut
 }
 
 suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatchers.IO) {
@@ -383,8 +393,14 @@ fun DonghuaApp() {
         val embeds = mutableListOf<String>()
         if (s.md.isNotEmpty() && n <= s.mdLe) embeds += mdEmbeds(s.md, n)
         if (s.sd.isNotEmpty() && n <= s.sdLe) embeds += sdEmbeds(s.sd, n)
-        if (embeds.isEmpty() && s.md.isNotEmpty()) embeds += mdEmbeds(s.md, n)
-        if (embeds.isEmpty() && s.sd.isNotEmpty()) embeds += sdEmbeds(s.sd, n)
+        if (embeds.isEmpty() && s.sd.isNotEmpty() && n <= s.sdLe) {
+            Diag.log("EP sin embeds con MD+SD, reintentando SD una vez")
+            embeds += sdEmbeds(s.sd, n)
+        }
+        if (embeds.isEmpty() && s.md.isNotEmpty() && n <= s.mdLe) {
+            Diag.log("EP sin embeds, reintentando MD una vez")
+            embeds += mdEmbeds(s.md, n)
+        }
         val sorted = sortEmbeds(embeds)
         embedList = sorted
         embedUrl = sorted.firstOrNull()
