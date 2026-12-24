@@ -506,10 +506,6 @@ fun DonghuaApp() {
     }
 
     var episodeJob by remember { mutableStateOf<Job?>(null) }
-    fun requestEpisode(s: SeriesItem, n: Int) {
-        episodeJob?.cancel()
-        episodeJob = requestEpisode(s, n)
-    }
     fun openSeries(s: SeriesItem) {
         episodeJob?.cancel()
         episodeRequestId++
@@ -569,6 +565,10 @@ fun DonghuaApp() {
         } finally {
             if (requestId == episodeRequestId) busy = false
         }
+    }
+    fun requestEpisode(s: SeriesItem, n: Int) {
+        episodeJob?.cancel()
+        episodeJob = scope.launch { loadEpisode(s, n) }
     }
     BackHandler(selected != null) { episodeJob?.cancel(); episodeRequestId++; selected = null }
 
