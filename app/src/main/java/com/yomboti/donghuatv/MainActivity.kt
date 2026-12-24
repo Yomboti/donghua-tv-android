@@ -38,6 +38,13 @@ import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.*
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import androidx.compose.runtime.*
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Alignment
@@ -354,22 +361,25 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
 }
 suspend fun mdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatchers.IO) {
     var lastOut: List<String> = emptyList()
-    for (attempt in 1..2) {
+    for (attempt in 1..3) {
         try {
-            val html = httpGet(mdEpUrl(slug, n)).first
-            val out = extractMdEmbeds(html)
-            Diag.log("MD ep$n intento$attempt embeds=${out.size} " + out.take(2).joinToString(" | "))
+            val page = mdEpUrl(slug, n)
+            // Mundo Donghua serves different HTML to mobile clients; the upstream plugin uses a desktop Chrome UA.
+            val html = httpGet(page, mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                "Referer" to "https://www.mundodonghua.com/"
+            )).first
+            val parsed = HosterEngine.parseMundoDonghua(html, page).map { it.url }
+            val out = (parsed + extractMdEmbeds(html)).distinct()
+            Diag.log("MD parser Kino-adaptado ep$n intento$attempt embeds=${out.size} " + out.take(5).joinToString(" | ") { HosterEngine.label(it) })
             if (out.isNotEmpty()) return@withContext out
             lastOut = out
-            if (attempt < 2 && html.length < 20000) {
-                Diag.log("MD ep$n respuesta corta (${html.length} chars), segundo intento puntual")
-                delay(700)
-            } else {
-                break
-            }
-        } catch (e: Exception) { Diag.log("MD ep$n intento$attempt ERROR ${e.message}") }
+            if (attempt < 3) delay(900L * attempt)
+        } catch (e: Exception) {
+            Diag.log("MD ep$n intento$attempt ERROR ${e.javaClass.simpleName}: ${e.message}")
+        }
     }
-    Diag.log("MD ep$n SIN embeds tras 2 intentos")
+    Diag.log("MD ep$n SIN embeds tras 3 intentos")
     lastOut
 }
 
@@ -462,11 +472,19 @@ fun DonghuaApp() {
     var curEp by remember { mutableStateOf(1) }
     var embedUrl by remember { mutableStateOf<String?>(null) }
     var embedList by remember { mutableStateOf<List<String>>(emptyList()) }
+    var playerHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf<String?>(null) }
     var episodeRequestId by remember { mutableIntStateOf(0) }
-    var serverChecks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var serverChecks by remember {
+        mutableStateOf(
+            runCatching {
+                ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE)
+                    .all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+            }.getOrDefault(emptyMap())
+        )
+    }
     var checkerVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -495,32 +513,56 @@ fun DonghuaApp() {
     suspend fun loadEpisode(s: SeriesItem, n: Int) {
         val requestId = ++episodeRequestId
         busy = true
-        status = "Buscando el enlace del episodio…"
+        status = "Buscando servidores y preparando reproducción…"
         checkerVisible = false
-        serverChecks = emptyMap()
+        serverChecks = runCatching {
+            ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).all
+                .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        }.getOrDefault(serverChecks)
         try {
             val embeds = mutableListOf<String>()
-            // SD primero: MD ha entregado HTML incompleto en algunas sesiones.
             if (s.sd.isNotEmpty() && n <= s.sdLe) embeds += sdEmbeds(s.sd, n)
-            if (embeds.isEmpty() && s.md.isNotEmpty() && n <= s.mdLe) embeds += mdEmbeds(s.md, n)
+            if (s.md.isNotEmpty() && n <= s.mdLe) embeds += mdEmbeds(s.md, n)
             if (requestId != episodeRequestId) return
             val sorted = sortEmbeds(embeds)
             embedList = sorted
-            embedUrl = sorted.firstOrNull()
-            Diag.log("ORDER " + sorted.joinToString(" | ") { "${serverRank(it)}:${hostOf(it)}" })
-            Diag.log("EP ${s.t} #$n enlaces=${sorted.size} primero=${sorted.firstOrNull()?.take(80) ?: "NINGUNO"}")
-            status = if (sorted.isEmpty()) "No se encontró un enlace utilizable. Puedes abrir la ficha en el navegador."
-                else "Enlace localizado; todavía falta confirmar que el vídeo reproduzca."
+            var direct: DirectStream? = null
+            // Direct extraction is attempted only for supported inline hosters; JS-gated players stay in WebView.
+            for (url in sorted) {
+                if (requestId != episodeRequestId) return
+                val candidate = HosterCandidate(
+                    url = url,
+                    label = HosterEngine.label(url),
+                    referer = if (url.contains("ok.ru") || url.contains("rumble") || url.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
+                )
+                try {
+                    direct = HosterEngine.resolveDirect(candidate)
+                    if (direct != null) break
+                } catch (e: Exception) {
+                    Diag.log("RESOLVER ${candidate.label} ERROR ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+            if (requestId != episodeRequestId) return
+            if (direct != null) {
+                embedUrl = direct.url
+                playerHeaders = direct.headers
+                Diag.log("RESOLVER DIRECT ${direct.server} -> ${direct.mimeType} ${direct.url.take(110)}")
+                status = "Enlace multimedia directo localizado en ${direct.server}; verificando reproducción."
+            } else {
+                embedUrl = sorted.firstOrNull()
+                playerHeaders = emptyMap()
+                status = if (sorted.isEmpty()) "No se encontraron enlaces. Revisa el diagnóstico."
+                    else "Servidores localizados; el reproductor integrado comprobará la reproducción."
+            }
+            Diag.log("ORDER " + sorted.joinToString(" | ") { "${HosterEngine.label(it)}:${hostOf(it)}" })
+            Diag.log("EP ${s.t} #$n enlaces=${sorted.size} directo=${direct != null} primero=${sorted.firstOrNull()?.take(80) ?: "NINGUNO"}")
         } catch (e: Exception) {
             Diag.log("EP ${s.t} #$n ERROR ${e.javaClass.simpleName}: ${e.message}")
-            if (requestId == episodeRequestId) {
-                status = "No se pudo preparar este episodio. Revisa el diagnóstico."
-            }
+            if (requestId == episodeRequestId) status = "No se pudo preparar este episodio. Revisa el diagnóstico."
         } finally {
             if (requestId == episodeRequestId) busy = false
         }
     }
-
     BackHandler(selected != null) { selected = null }
 
     Scaffold(
@@ -610,7 +652,7 @@ fun DonghuaApp() {
             } else {
                 // ------- Serie: reproductor + episodios -------
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-                    PlayerBox(embedUrl, busy, status, s, curEp, embedList, onEpisodeEnded = {
+                    PlayerBox(embedUrl, busy, status, s, curEp, embedList, playerHeaders, onEpisodeEnded = {
                         if (curEp < s.le) {
                             val nxt = curEp + 1
                             Diag.log("AUTO-NEXT episodio $curEp termino -> cargando $nxt")
@@ -645,19 +687,31 @@ fun DonghuaApp() {
                                             Text(result, color = when(result) { "Reproducción confirmada" -> Color(0xFF8BE99B); "No funciona" -> Acc; "Página abierta; vídeo no confirmado" -> Color(0xFFFFC266); else -> Mut }, fontSize = 10.sp)
                                         }
                                         TextButton(onClick = {
+                                            scope.launch {
+                                                val probe = HosterEngine.probe(HosterCandidate(u, HosterEngine.label(u), referer = if (u.contains("ok.ru") || u.contains("rumble") || u.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"))
+                                                serverChecks = serverChecks + (key to probe.message)
+                                                ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).edit().putString(key, probe.message).apply()
+                                                Diag.log("CHECK HTTP ep=$curEp host=${hostOf(u)} status=${probe.status} reachable=${probe.reachable}")
+                                            }
+                                        }) { Text("Comprobar", fontSize = 10.sp) }
+                                        TextButton(onClick = {
                                             embedUrl = u
+                                            playerHeaders = emptyMap()
                                             serverChecks = serverChecks + (key to "Página abierta; vídeo no confirmado")
+                                            ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).edit().putString(key, "Página abierta; vídeo no confirmado").apply()
                                             status = "Probando ${serverLabel(u)}: espera a ver si el vídeo avanza."
                                             Diag.log("CHECK open ep=$curEp host=${hostOf(u)}")
                                         }) { Text("Probar", fontSize = 11.sp) }
                                         if (embedUrl == u) {
                                             TextButton(onClick = {
                                                 serverChecks = serverChecks + (key to "Reproducción confirmada")
+                                                ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).edit().putString(key, "Reproducción confirmada").apply()
                                                 status = "Reproducción confirmada en ${serverLabel(u)}"
                                                 Diag.log("CHECK USER_CONFIRMED ep=$curEp host=${hostOf(u)}")
                                             }) { Text("Funciona", color = Color(0xFF8BE99B), fontSize = 10.sp) }
                                             TextButton(onClick = {
                                                 serverChecks = serverChecks + (key to "No funciona")
+                                                ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).edit().putString(key, "No funciona").apply()
                                                 status = "${serverLabel(u)} marcado como fallo."
                                                 Diag.log("CHECK USER_FAILED ep=$curEp host=${hostOf(u)}")
                                             }) { Text("Falla", color = Acc, fontSize = 10.sp) }
@@ -743,7 +797,7 @@ fun SeriesCard(item: SeriesItem, onClick: () -> Unit) {
 }
 
 @Composable
-fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, ep: Int, embeds: List<String>, onEpisodeEnded: () -> Unit = {}, openExternal: (String) -> Unit) {
+fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, ep: Int, embeds: List<String>, mediaHeaders: Map<String, String> = emptyMap(), onEpisodeEnded: () -> Unit = {}, openExternal: (String) -> Unit) {
     val ctx = LocalContext.current
     val activity = ctx as? Activity
     var webView by remember { mutableStateOf<android.webkit.WebView?>(null) }
@@ -760,6 +814,53 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
     var fullScreen by remember { mutableStateOf(false) }
     var previousSystemUi by remember { mutableIntStateOf(0) }
     var previousWindowFlags by remember { mutableIntStateOf(activity?.window?.attributes?.flags ?: 0) }
+    val isDirectMedia = embedUrl?.substringBefore("?")?.lowercase()?.let { it.endsWith(".m3u8") || it.endsWith(".mp4") || it.endsWith(".mpd") } == true
+    val directPlayer = remember(embedUrl, mediaHeaders) {
+        if (!isDirectMedia) null else {
+            val requestHeaders = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36") + mediaHeaders
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(requestHeaders)
+            ExoPlayer.Builder(ctx)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+                .build()
+        }
+    }
+    DisposableEffect(directPlayer, autoNext) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    playbackStarted = true
+                    pageLoading = false
+                    Diag.log("MEDIA3 READY: stream preparado")
+                } else if (playbackState == Player.STATE_ENDED && autoNext) {
+                    Diag.log("MEDIA3 ENDED: fin multimedia confirmado")
+                    onEpisodeEnded()
+                }
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                pageError = "Error de reproducción multimedia: ${error.errorCodeName}"
+                Diag.log("MEDIA3 ERROR ${error.errorCodeName}: ${error.message}")
+            }
+        }
+        directPlayer?.addListener(listener)
+        onDispose {
+            directPlayer?.removeListener(listener)
+            directPlayer?.release()
+        }
+    }
+    LaunchedEffect(directPlayer, embedUrl) {
+        if (directPlayer != null && embedUrl != null) {
+            val mime = when {
+                embedUrl.substringBefore("?").endsWith(".m3u8", true) -> MimeTypes.APPLICATION_M3U8
+                embedUrl.substringBefore("?").endsWith(".mpd", true) -> MimeTypes.APPLICATION_MPD
+                else -> MimeTypes.VIDEO_MP4
+            }
+            directPlayer.setMediaItem(MediaItem.Builder().setUri(embedUrl).setMimeType(mime).build())
+            directPlayer.prepare()
+            directPlayer.playWhenReady = true
+        }
+    }
 
     val hideCustomView: () -> Unit = {
         val view = customView
@@ -876,7 +977,13 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
     }
     Column(Modifier.fillMaxWidth().background(Color.Black, RoundedCornerShape(16.dp))) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-            if (embedUrl != null && !rendererFailed) {
+            if (isDirectMedia && directPlayer != null) {
+                AndroidView(
+                    factory = { c -> PlayerView(c).apply { player = directPlayer; useController = true; setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING) } },
+                    update = { it.player = directPlayer },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (embedUrl != null && !rendererFailed) {
                 key(retryKey) {
                 AndroidView(factory = { c ->
                     android.webkit.WebView(c).apply {
