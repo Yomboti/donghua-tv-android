@@ -234,11 +234,18 @@ fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String
     c.instanceFollowRedirects = true
     c.connectTimeout = 15000; c.readTimeout = 20000
     c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36")
+    c.setRequestProperty("Accept-Encoding", "identity")
     headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
     val code = c.responseCode
-    val body = try { c.inputStream.bufferedReader().readText() } catch (e: Exception) {
-        try { c.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
+    val raw: ByteArray = try { c.inputStream.readBytes() } catch (e: Exception) {
+        try { c.errorStream?.readBytes() ?: ByteArray(0) } catch (_: Exception) { ByteArray(0) }
     }
+    val isGzip = raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()
+    val bodyBytes = if (isGzip) {
+        try { java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(raw)).readBytes() }
+        catch (e: Exception) { Diag.log("gzip ERROR ${e.message}"); raw }
+    } else raw
+    val body = bodyBytes.toString(Charsets.UTF_8)
     Diag.log("GET $url -> $code (${body.length} bytes)")
     val hdrs = mutableMapOf<String, String>()
     c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.joinToString(", ") }
@@ -273,6 +280,7 @@ suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
                 conn.connectTimeout = 15000; conn.readTimeout = 20000
                 conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8)")
                 conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Accept-Encoding", "identity")
                 conn.setRequestProperty("X-CSRF-TOKEN", csrf)
                 conn.setRequestProperty("X-Requested-With", "XMLHttpRequest")
                 conn.setRequestProperty("Accept", "application/json")
@@ -450,9 +458,16 @@ fun DonghuaApp() {
                         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Log de diagnóstico", color = Mut, fontSize = 12.sp, modifier = Modifier.weight(1f))
                             Button(onClick = {
-                                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                cm.setPrimaryClip(android.content.ClipData.newPlainText("donghua-log", Diag.dump()))
-                            }, colors = ButtonDefaults.buttonColors(containerColor = Panel2), shape = RoundedCornerShape(8.dp)) { Text("Copiar log", fontSize = 11.sp) }
+                                try {
+                                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    val clip = android.content.ClipData.newPlainText("donghua-log", Diag.dump())
+                                    cm.setPrimaryClip(clip)
+                                    android.widget.Toast.makeText(ctx, "Log copiado (${Diag.dump().length} caracteres)", android.widget.Toast.LENGTH_LONG).show()
+                                    Diag.log("Log copiado al portapapeles")
+                                } catch (e: Exception) {
+                                    Diag.log("Copiar ERROR ${e.message}")
+                                }
+                            }, colors = ButtonDefaults.buttonColors(containerColor = Acc), shape = RoundedCornerShape(8.dp)) { Text("Copiar log", fontSize = 11.sp, color = Color.White) }
                         }
                         Column(
                             Modifier.fillMaxWidth().height(110.dp).background(Color(0xFF0A0A14), RoundedCornerShape(10.dp))
