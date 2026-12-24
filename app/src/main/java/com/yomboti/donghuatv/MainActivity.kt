@@ -39,6 +39,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.net.HttpURLConnection
@@ -94,10 +95,12 @@ fun emojiFor(t: String): String {
 }
 
 // ---------- Búsqueda difusa (mismo motor que la web) ----------
-fun normStr(x: String): String =
-    x.lowercase().normalize(java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "").replace(Regex("[^a-z0-9 ]"), " ")
+fun normStr(x: String): String {
+    val lowered = x.lowercase()
+    val decomposed = java.text.Normalizer.normalize(lowered, java.text.Normalizer.Form.NFD)
+    return decomposed.replace(Regex("\\p{Mn}+"), "").replace(Regex("[^a-z0-9 ]"), " ")
         .trim().replace(Regex("\\s+"), " ")
+}
 
 fun lev(a: String, b: String): Int {
     if (a == b) return 0
@@ -281,13 +284,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun DonghuaApp() {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var catalog by remember { mutableStateOf<List<SeriesItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<SeriesItem?>(null) }
     var curEp by remember { mutableStateOf(1) }
     var embedUrl by remember { mutableStateOf<String?>(null) }
-    var embedList by remember { mutableListOf<String>() }
+    var embedList by remember { mutableStateOf<List<String>>(emptyList()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
@@ -435,7 +439,7 @@ fun DonghuaApp() {
                             Box(
                                 Modifier.height(48.dp)
                                     .background(if (on) Acc else Panel, RoundedCornerShape(12.dp))
-                                    .clickable { curEp = n; loadEpisode(s, n) },
+                                    .clickable { curEp = n; scope.launch { loadEpisode(s, n) } },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text("$n", color = if (on) Color.White else Txt, fontWeight = FontWeight.Bold)
