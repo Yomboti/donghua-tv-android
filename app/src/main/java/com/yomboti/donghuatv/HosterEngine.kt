@@ -130,6 +130,25 @@ object HosterEngine {
             server = candidate.label
         )
     }
+    suspend fun probeMedia(stream: DirectStream): ServerProbe = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = URL(stream.url).openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = true
+            c.connectTimeout = 8000
+            c.readTimeout = 8000
+            c.requestMethod = "GET"
+            c.setRequestProperty("Range", "bytes=0-2047")
+            stream.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            try {
+                val code = c.responseCode
+                val ok = code in 200..399 || code == 401 || code == 403 || code == 416
+                ServerProbe(code, if (ok) "El flujo multimedia responde (HTTP $code)" else "El CDN del vídeo responde HTTP $code", ok)
+            } finally { c.disconnect() }
+        }.getOrElse { e ->
+            ServerProbe(null, "CDN no verificable: ${e.javaClass.simpleName}: ${e.message ?: "sin respuesta"}", false)
+        }
+    }
+
     suspend fun probe(candidate: HosterCandidate): ServerProbe = withContext(Dispatchers.IO) {
         val result = runCatching {
             val c = URL(candidate.url).openConnection() as HttpURLConnection
