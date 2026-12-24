@@ -532,6 +532,7 @@ fun DonghuaApp() {
             val sorted = sortEmbeds(embeds)
             embedList = sorted
             var direct: DirectStream? = null
+            var directCandidateUrl: String? = null
             // Direct extraction is attempted only for supported inline hosters; JS-gated players stay in WebView.
             for (url in sorted) {
                 if (requestId != episodeRequestId) return
@@ -542,13 +543,14 @@ fun DonghuaApp() {
                 )
                 try {
                     direct = HosterEngine.resolveDirect(candidate)
-                    if (direct != null) break
+                    if (direct != null) { directCandidateUrl = url; break }
                 } catch (e: Exception) {
                     Diag.log("RESOLVER ${candidate.label} ERROR ${e.javaClass.simpleName}: ${e.message}")
                 }
             }
             if (requestId != episodeRequestId) return
             if (direct != null) {
+                selectedServerUrl = directCandidateUrl
                 embedUrl = direct.url
                 playerHeaders = direct.headers
                 Diag.log("RESOLVER DIRECT ${direct.server} -> ${direct.mimeType} ${direct.url.take(110)}")
