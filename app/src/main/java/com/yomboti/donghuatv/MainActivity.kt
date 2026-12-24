@@ -206,7 +206,7 @@ fun serverRank(u: String): Int {
         h.contains("ok.ru") || h.contains("odnoklassniki") -> 0
         h.contains("rumble") -> 1
         h.contains("dailymotion") -> 2
-        h.contains("embedwish") || h.contains("streamhg") || h.contains("wish") || h.contains("vidhide") || h.contains("filelions") || h.contains("dintezuvio") || h.contains("minochinos") -> 3
+        h.contains("embedwish") || h.contains("streamhg") || h.contains("wish") || h.contains("vidhide") || h.contains("filelions") || h.contains("lionsflix") || h.contains("kravaxxa") || h.contains("dintezuvio") || h.contains("minochinos") -> 3
         h.contains("bysekoze") || h.contains("filemoon") || h.contains("fmoon") -> 4
         h.contains("morencius") -> 5
         h.contains("voe") -> 9
