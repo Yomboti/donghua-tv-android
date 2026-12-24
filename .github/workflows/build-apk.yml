@@ -28,12 +28,28 @@ jobs:
           curl -sL -o gradle/wrapper/gradle-wrapper.properties https://raw.githubusercontent.com/gradle/gradle/v8.9.0/gradle/wrapper/gradle-wrapper.properties
           chmod +x gradlew
           ls -la gradlew gradle/wrapper/
-      - name: Build debug APK
+      - name: Restore signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p signing
+            echo "$KEYSTORE_B64" | base64 -d > signing/donghua-release.keystore
+            printf 'storeFile=signing/donghua-release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" > keystore.properties
+            echo "Firma configurada (release firmado)"
+          else
+            echo "AVISO: sin secretos de firma; release saldra sin firmar"
+          fi
+      - name: Build APKs
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace
-      - name: Upload APK
+          ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: DonghuaTV-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: DonghuaTV-apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
