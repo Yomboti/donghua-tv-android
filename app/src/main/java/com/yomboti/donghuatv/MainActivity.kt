@@ -916,6 +916,7 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
         rendererFailed = false
         playbackStarted = false
         nextFiredFor = null
+        capturedMediaFor = null
         if (embedUrl != null) {
             Diag.log("PLAYER page load started")
             delay(30000)
