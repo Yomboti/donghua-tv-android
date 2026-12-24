@@ -81,7 +81,7 @@ object HosterEngine {
             val radix = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
             val words = match.groupValues[4].split("|")
             runCatching { unpack(payload, radix, words) }.getOrNull()
-        }.joinToString("\\n")
+        }.joinToString("\n")
     }
 
     private fun unpack(payload: String, radix: Int, words: List<String>): String {
