@@ -287,8 +287,21 @@ suspend fun mdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
 
 suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatchers.IO) {
     try {
-        val epUrl = sdEpUrl(slug, n)
-        val (html, hdrs) = httpGet(epUrl)
+        var epUrl = sdEpUrl(slug, n)
+        var (html, hdrs) = httpGet(epUrl)
+        if (hdrs["__code__"] == "404") {
+            try {
+                val seriesHtml = httpGet("https://seriesdonghua.com/$slug/").first
+                val real = Regex("""href="(/[^"]+-episodio-$n/)"""").find(seriesHtml)?.groupValues?.get(1)
+                if (real != null) {
+                    epUrl = "https://seriesdonghua.com$real"
+                    Diag.log("SD ep$n slug corregido -> $epUrl")
+                    val retry = httpGet(epUrl); html = retry.first; hdrs = retry.second
+                } else {
+                    Diag.log("SD ep$n 404 sin enlace real en la serie")
+                }
+            } catch (e: Exception) { Diag.log("SD ep$n fallback ERROR ${e.message}") }
+        }
         val csrf = Regex("""name="csrf-token" content="([^"]+)"""").find(html)?.groupValues?.get(1) ?: run { Diag.log("SD ep$n sin CSRF"); return@withContext emptyList() }
         val vid = Regex("""data-video-id="(\d+)"""").find(html)?.groupValues?.get(1) ?: run { Diag.log("SD ep$n sin video-id"); return@withContext emptyList() }
         val cookieRaw = hdrs["set-cookie"] ?: ""
