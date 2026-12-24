@@ -959,7 +959,24 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 pageError = "Error de reproducción multimedia: ${error.errorCodeName}"
-                Diag.log("MEDIA3 ERROR ${error.errorCodeName}: ${error.message}")
+                var cause: Throwable? = error
+                var httpCode: Int? = null
+                var failingUri: String? = null
+                var deepestCause: Throwable? = null
+                while (cause != null) {
+                    deepestCause = cause
+                    if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                        httpCode = cause.responseCode
+                        failingUri = cause.dataSpec.uri.toString()
+                        break
+                    }
+                    cause = cause.cause
+                }
+                if (httpCode != null) {
+                    Diag.log("MEDIA3 HTTP status=$httpCode url=${failingUri ?: "unknown"}")
+                } else {
+                    Diag.log("MEDIA3 ERROR ${error.errorCodeName}: ${error.message}; cause=${deepestCause?.javaClass?.simpleName}: ${deepestCause?.message}")
+                }
             }
         }
         directPlayer?.addListener(listener)
@@ -1110,8 +1127,18 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                     capturedMediaFor != embedUrl
                 ) {
                     capturedMediaFor = embedUrl
-                    val referer = runCatching { URL(embedUrl).let { "${it.protocol}://${it.host}/" } }.getOrDefault("https://www.mundodonghua.com/")
-                    onDirectMediaFound(source, mapOf("Referer" to referer, "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"))
+                    val embedPage = embedUrl ?: "https://www.mundodonghua.com/"
+                    val origin = runCatching { URL(embedPage).let { "${it.protocol}://${it.host}" } }.getOrDefault("https://www.mundodonghua.com")
+                    val mediaCookies = runCatching { android.webkit.CookieManager.getInstance().getCookie(source) }.getOrNull().orEmpty()
+                    val webUserAgent = runCatching { android.webkit.WebSettings.getDefaultUserAgent(ctx) }.getOrDefault("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
+                    val capturedHeaders = mutableMapOf(
+                        "Referer" to embedPage,
+                        "Origin" to origin,
+                        "User-Agent" to webUserAgent
+                    )
+                    if (mediaCookies.isNotBlank()) capturedHeaders["Cookie"] = mediaCookies
+                    Diag.log("WV MEDIA HEADERS referer=$embedPage origin=$origin cookie=${mediaCookies.isNotBlank()}")
+                    onDirectMediaFound(source, capturedHeaders)
                 }
                 if (state == "ended" && playbackStarted && autoNext && nextFiredFor != embedUrl) {
                     nextFiredFor = embedUrl
