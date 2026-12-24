@@ -1,31 +1,26 @@
 package com.yomboti.donghuatv
-
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
-
 data class HosterCandidate(
     val url: String,
     val label: String,
     val sourceId: String = "",
     val referer: String = ""
 )
-
 data class DirectStream(
     val url: String,
     val mimeType: String,
     val headers: Map<String, String>,
     val server: String
 )
-
 data class ServerProbe(
     val status: Int?,
     val message: String,
     val reachable: Boolean
 )
-
 /**
  * Android adaptation of the public Apache-2.0 MundoDonghua plugin parsing approach
  * and the inline StreamWish/VidHide extractors from Kino Resolver.
@@ -33,13 +28,10 @@ data class ServerProbe(
  */
 object HosterEngine {
     private const val MD = "https://www.mundodonghua.com/"
-    private const val SD = "https://seriesdonghua.com/"
     private const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-    private const val MOBILE_UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     private const val MAX_HTML = 2 * 1024 * 1024
-    private val packerCall = Regex("""}\\s*\\(\\s*'((?:\\\\'|[^'])*)'\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*'((?:\\\\'|[^'])*)'\\.split\\('\\|'\\)""", RegexOption.DOT_MATCHES_ALL)
+    private val packerCall = Regex("""}\s*\(\s*'((?:\\'|[^'])*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'((?:\\'|[^'])*)'\.split\('\|'\)""", RegexOption.DOT_MATCHES_ALL)
     private val alpha = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
     fun label(url: String): String {
         val h = runCatching { URL(url).host.lowercase(Locale.ROOT).removePrefix("www.") }.getOrDefault(url)
         return when {
@@ -57,7 +49,6 @@ object HosterEngine {
             else -> h
         }
     }
-
     fun parseMundoDonghua(html: String, pageUrl: String = MD): List<HosterCandidate> {
         val out = linkedMapOf<String, HosterCandidate>()
         for (match in packerCall.findAll(html)) {
@@ -65,10 +56,10 @@ object HosterEngine {
             val radix = match.groupValues[2].toIntOrNull() ?: continue
             val keys = match.groupValues[4].split("|")
             val decoded = runCatching { unpack(payload, radix, keys) }.getOrNull() ?: continue
-            val id = Regex("""\$\(["']#?([a-zA-Z0-9_-]+?)(?:_tab)?["']\)""")
+            val id = Regex("""\x24\(["']#?([a-zA-Z0-9_-]+?)(?:_tab)?["']\)""")
                 .find(decoded)?.groupValues?.get(1) ?: Regex("""id\s*=\s*["']([a-zA-Z0-9_-]+)["']""").find(decoded)?.groupValues?.get(1).orEmpty()
-            val iframe = Regex("""<iframe\\s+[^>]*src=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(decoded)?.groupValues?.get(1)
-            val file = Regex("""file\\s*:\\s*["']([^"']+)["']""").find(decoded)?.groupValues?.get(1)
+            val iframe = Regex("""<iframe\s+[^>]*src=['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE).find(decoded)?.groupValues?.get(1)
+            val file = Regex("""file\s*:\s*["']([^"']+)["']""").find(decoded)?.groupValues?.get(1)
             val raw = iframe ?: file ?: continue
             val absolute = absolute(raw, pageUrl) ?: continue
             if (!absolute.startsWith("http")) continue
@@ -84,7 +75,6 @@ object HosterEngine {
         }
         return out.values.toList()
     }
-
     private fun unpack(payload: String, radix: Int, words: List<String>): String {
         require(radix in 2..62)
         fun number(token: String): Int {
@@ -97,14 +87,12 @@ object HosterEngine {
             }
             return value.toInt()
         }
-        return Regex("""\\b[0-9a-zA-Z]+\\b""").replace(payload) { m ->
+        return Regex("""\b[0-9a-zA-Z]+\b""").replace(payload) { m ->
             val index = number(m.value)
             if (index >= 0 && index < words.size && words[index].isNotEmpty()) words[index] else m.value
         }
     }
-
     private fun absolute(raw: String, base: String): String? = runCatching { URL(URL(base), raw.replace("\\/", "/")).toString() }.getOrNull()
-
     suspend fun resolveDirect(candidate: HosterCandidate): DirectStream? = withContext(Dispatchers.IO) {
         val host = runCatching { URL(candidate.url).host.lowercase(Locale.ROOT) }.getOrDefault("")
         val isWish = listOf("embedwish", "streamwish", "hlswish", "strwish", "wishembed", "hglink", "vibuxer").any { host.contains(it) }
@@ -115,11 +103,11 @@ object HosterEngine {
         val keys = if (isWish) listOf("hls4", "hls2", "hls3") else listOf("hls4", "hls2")
         var found: String? = null
         for (key in keys) {
-            val pattern = Regex("""["']${key}["']\\s*:\\s*["']([^"']+)["']""")
+            val pattern = Regex("""["']\${key}["']\s*:\s*["']([^"']+)["']""")
             val m = pattern.find(html)
             if (m != null) { found = m.groupValues[1].replace("\\/", "/"); break }
         }
-        if (found == null) found = Regex("""file\\s*:\\s*["']([^"']+\\.m3u8[^"']*)["']""").find(html)?.groupValues?.get(1)
+        if (found == null) found = Regex("""file\s*:\s*["']([^"']+\.m3u8[^"']*)["']""").find(html)?.groupValues?.get(1)
         val media = found?.let { absolute(it, origin) } ?: return@withContext null
         DirectStream(
             url = media,
@@ -132,7 +120,6 @@ object HosterEngine {
             server = candidate.label
         )
     }
-
     suspend fun probe(candidate: HosterCandidate): ServerProbe = withContext(Dispatchers.IO) {
         val result = runCatching {
             val c = URL(candidate.url).openConnection() as HttpURLConnection
@@ -158,7 +145,6 @@ object HosterEngine {
         }
         result
     }
-
     private fun requestText(url: String, headers: Map<String, String>): String? {
         val c = runCatching { URL(url).openConnection() as HttpURLConnection }.getOrNull() ?: return null
         c.instanceFollowRedirects = true
