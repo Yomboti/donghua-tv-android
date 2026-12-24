@@ -921,6 +921,7 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
     var autoNext by remember { mutableStateOf(true) }
     var nextFiredFor by remember { mutableStateOf<String?>(null) }
     var capturedMediaFor by remember { mutableStateOf<String?>(null) }
+    val observedMediaUrls = remember(embedUrl) { mutableSetOf<String>() }
     var playbackStarted by remember { mutableStateOf(false) }
     var pageLoading by remember { mutableStateOf(embedUrl != null) }
     var pageProgress by remember { mutableIntStateOf(0) }
@@ -1088,8 +1089,7 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
             val script = """
                 (function() {
                   try {
-                    var state = 'waiting';
-                    var src = '';
+                    var state = 'waiting', src = '';
                     var v = document.querySelector('video');
                     if (v) {
                       src = v.currentSrc || v.src || '';
@@ -1113,37 +1113,74 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                       if (dm && dm.ended === true) state = 'ended';
                       if (dm && (dm.isPlaying === true || dm.playing === true)) state = 'playing';
                     } catch (e) {}
-                    return state + '|' + src;
-                  } catch (e) { return 'waiting|'; }
+                    function mediaKind(raw) {
+                      var u = String(raw || '').toLowerCase();
+                      if (/\\.m3u8(?:$|[?#])/.test(u)) return 'hls_manifest';
+                      if (/\\.mpd(?:$|[?#])/.test(u)) return 'dash_manifest';
+                      if (/\\.(mp4|m4v|webm|mov)(?:$|[?#])/.test(u)) return 'video_file';
+                      if (/\\.(m4s|ts|aac|m4a|mp3)(?:$|[?#])/.test(u)) return 'media_segment';
+                      if (/(videoplayback|manifest|playlist|master\\.json|segment|chunk)/.test(u)) return 'possible_media';
+                      return '';
+                    }
+                    var resources = [];
+                    try {
+                      var entries = performance.getEntriesByType('resource') || [];
+                      for (var i = Math.max(0, entries.length - 300); i < entries.length; i++) {
+                        var entry = entries[i], kind = mediaKind(entry.name);
+                        if (kind) resources.push({url: entry.name, kind: kind, initiator: entry.initiatorType || ''});
+                      }
+                    } catch (e) {}
+                    if (src) resources.push({url: src, kind: src.indexOf('blob:') === 0 ? 'mse_blob' : (mediaKind(src) || 'player_source'), initiator: 'video'});
+                    return JSON.stringify({state:state,src:src,resources:resources.slice(-100)});
+                  } catch (e) { return JSON.stringify({state:'waiting',src:'',resources:[]}); }
                 })()
             """.trimIndent()
             wv.evaluateJavascript(script) { result ->
-                val value = runCatching { org.json.JSONTokener(result ?: "").nextValue() as? String }.getOrNull()
-                    ?: (result ?: "").trim().removeSurrounding("\"")
-                val parts = value.split("|", limit = 2)
-                val state = parts.getOrNull(0).orEmpty()
-                val source = parts.getOrNull(1).orEmpty()
+                val decoded = runCatching { org.json.JSONTokener(result ?: "").nextValue() }.getOrNull()
+                val payload = when (decoded) {
+                    is String -> runCatching { org.json.JSONObject(decoded) }.getOrNull()
+                    is org.json.JSONObject -> decoded
+                    else -> null
+                }
+                val state = payload?.optString("state").orEmpty()
+                val source = payload?.optString("src").orEmpty()
                 if (state == "playing") playbackStarted = true
-                if (source.startsWith("http", true) &&
-                    (source.substringBefore("?").endsWith(".m3u8", true) ||
-                     source.substringBefore("?").endsWith(".mp4", true) ||
-                     source.substringBefore("?").endsWith(".mpd", true)) &&
-                    capturedMediaFor != embedUrl &&
-                    !keepEmbeddedPlayer
-                ) {
+
+                val resources = payload?.optJSONArray("resources")
+                var bestDirect: String? = null
+                if (resources != null) {
+                    for (i in 0 until resources.length()) {
+                        val item = resources.optJSONObject(i) ?: continue
+                        val url = item.optString("url")
+                        val kind = item.optString("kind")
+                        if (url.isBlank() || !observedMediaUrls.add(url)) continue
+                        Diag.log("1DM-LIKE DETECT kind=$kind initiator=${item.optString("initiator")} url=${url.take(170)}")
+                        val path = url.substringBefore("?").substringBefore("#").lowercase()
+                        val direct = url.startsWith("http", true) && (
+                            path.endsWith(".m3u8") || path.endsWith(".mpd") ||
+                            path.endsWith(".mp4") || path.endsWith(".m4v") ||
+                            path.endsWith(".webm") || path.endsWith(".mov")
+                        )
+                        if (direct && bestDirect == null) bestDirect = url
+                    }
+                }
+                val sourcePath = source.substringBefore("?").substringBefore("#").lowercase()
+                val directSource = if (source.startsWith("http", true) && (
+                    sourcePath.endsWith(".m3u8") || sourcePath.endsWith(".mpd") ||
+                    sourcePath.endsWith(".mp4") || sourcePath.endsWith(".m4v") ||
+                    sourcePath.endsWith(".webm") || sourcePath.endsWith(".mov")
+                )) source else bestDirect
+
+                if (directSource != null && capturedMediaFor != embedUrl && !keepEmbeddedPlayer) {
                     capturedMediaFor = embedUrl
                     val embedPage = embedUrl ?: "https://www.mundodonghua.com/"
                     val origin = runCatching { URL(embedPage).let { "${it.protocol}://${it.host}" } }.getOrDefault("https://www.mundodonghua.com")
-                    val mediaCookies = runCatching { android.webkit.CookieManager.getInstance().getCookie(source) }.getOrNull().orEmpty()
+                    val mediaCookies = runCatching { android.webkit.CookieManager.getInstance().getCookie(directSource) }.getOrNull().orEmpty()
                     val webUserAgent = runCatching { android.webkit.WebSettings.getDefaultUserAgent(ctx) }.getOrDefault("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
-                    val capturedHeaders = mutableMapOf(
-                        "Referer" to embedPage,
-                        "Origin" to origin,
-                        "User-Agent" to webUserAgent
-                    )
+                    val capturedHeaders = mutableMapOf("Referer" to embedPage, "Origin" to origin, "User-Agent" to webUserAgent)
                     if (mediaCookies.isNotBlank()) capturedHeaders["Cookie"] = mediaCookies
-                    Diag.log("WV MEDIA HEADERS referer=$embedPage origin=$origin cookie=${mediaCookies.isNotBlank()}")
-                    onDirectMediaFound(source, capturedHeaders)
+                    Diag.log("1DM-LIKE DIRECT CANDIDATE referer=$embedPage origin=$origin cookie=${mediaCookies.isNotBlank()}")
+                    onDirectMediaFound(directSource, capturedHeaders)
                 }
                 if (state == "ended" && playbackStarted && autoNext && nextFiredFor != embedUrl) {
                     nextFiredFor = embedUrl
@@ -1246,8 +1283,13 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                                 request: android.webkit.WebResourceRequest?
                             ): android.webkit.WebResourceResponse? {
                                 val mediaUrl = request?.url?.toString().orEmpty()
-                                val mediaPath = mediaUrl.substringBefore("?").lowercase()
-                                val isMedia = mediaPath.endsWith(".m3u8") || mediaPath.endsWith(".mp4") || mediaPath.endsWith(".mpd")
+                                val mediaPath = mediaUrl.substringBefore("?").substringBefore("#").lowercase()
+                                val accept = request?.requestHeaders?.entries
+                                    ?.firstOrNull { it.key.equals("accept", true) }?.value.orEmpty().lowercase()
+                                val isMedia = mediaPath.endsWith(".m3u8") || mediaPath.endsWith(".mp4") ||
+                                    mediaPath.endsWith(".mpd") || mediaPath.endsWith(".m4v") ||
+                                    mediaPath.endsWith(".webm") || mediaPath.endsWith(".mov") ||
+                                    (mediaPath.contains("videoplayback") && accept.contains("video"))
                                 if (isMedia && mediaUrl != embedUrl && !keepEmbeddedPlayer) {
                                     val requestReferer = request?.requestHeaders?.entries
                                         ?.firstOrNull { it.key.equals("referer", true) }?.value
