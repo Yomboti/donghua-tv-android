@@ -973,7 +973,6 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                         Diag.log("WV onRelease: liberando WebView")
                         try { released.stopLoading() } catch (_: Throwable) {}
                         released.webChromeClient = null
-                        released.webViewClient = null
                         released.destroy()
                         webView = null
                     }
