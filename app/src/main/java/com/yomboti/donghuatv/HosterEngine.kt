@@ -159,15 +159,51 @@ object HosterEngine {
         runCatching {
             val c = URL(stream.url).openConnection() as HttpURLConnection
             c.instanceFollowRedirects = true
-            c.connectTimeout = 8000
-            c.readTimeout = 8000
+            c.connectTimeout = 10000
+            c.readTimeout = 10000
             c.requestMethod = "GET"
             c.setRequestProperty("Range", "bytes=0-2047")
+            c.setRequestProperty("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, video/*, audio/*, */*")
             stream.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
             try {
                 val code = c.responseCode
-                val ok = code in 200..399 || code == 401 || code == 403 || code == 416
-                ServerProbe(code, if (ok) "El flujo multimedia responde (HTTP $code)" else "El CDN del vídeo responde HTTP $code", ok)
+                val contentType = (c.getHeaderField("Content-Type") ?: "unknown").substringBefore(";").trim().lowercase(Locale.ROOT)
+                val input = if (code >= 400) c.errorStream else c.inputStream
+                val out = ByteArrayOutputStream()
+                input?.use { source ->
+                    val buffer = ByteArray(512)
+                    var total = 0
+                    while (total < 2048) {
+                        val n = source.read(buffer, 0, minOf(buffer.size, 2048 - total))
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        total += n
+                    }
+                }
+                val prefix = out.toByteArray()
+                val text = prefix.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\\n', '\\r', '\\t')
+                val lower = text.take(512).lowercase(Locale.ROOT)
+                val isHtml = lower.startsWith("<!doctype html") || lower.startsWith("<html") || lower.contains("<html")
+                val isHls = text.startsWith("#EXTM3U")
+                val mediaMime = contentType.startsWith("video/") ||
+                    contentType.startsWith("audio/") ||
+                    contentType.contains("mpegurl") ||
+                    contentType.contains("dash+xml") ||
+                    contentType == "application/mp4"
+                val binaryPayload = prefix.take(32).any { it == 0.toByte() }
+                val successfulHttp = code in 200..299
+                val validMediaResponse = successfulHttp && !isHtml && (isHls || mediaMime || (contentType == "application/octet-stream" && binaryPayload))
+                val detail = when {
+                    code == 404 -> "HTTP 404: enlace inexistente o caducado"
+                    code == 403 || code == 401 -> "HTTP $code: acceso bloqueado; no se considera flujo válido"
+                    !successfulHttp -> "HTTP $code: respuesta no válida para vídeo"
+                    isHtml -> "HTTP $code pero devolvió HTML/página de error, no el vídeo"
+                    isHls -> "Manifiesto HLS válido (HTTP $code)"
+                    mediaMime -> "Respuesta multimedia $contentType (HTTP $code)"
+                    binaryPayload -> "Respuesta binaria compatible (HTTP $code, $contentType)"
+                    else -> "HTTP $code pero el contenido no parece un manifiesto ni un archivo multimedia ($contentType)"
+                }
+                ServerProbe(code, detail, validMediaResponse)
             } finally { c.disconnect() }
         }.getOrElse { e ->
             ServerProbe(null, "CDN no verificable: ${e.javaClass.simpleName}: ${e.message ?: "sin respuesta"}", false)
@@ -187,10 +223,11 @@ object HosterEngine {
             c.setRequestProperty("Accept", "*/*")
             try {
                 val code = c.responseCode
-                val reachable = code in 200..399 || code == 401 || code == 403 || code == 416
+                val reachable = code in 200..299
                 ServerProbe(code, when {
-                    code in 200..399 -> "Página responde (HTTP $code); reproducción aún sin confirmar"
-                    code == 401 || code == 403 -> "Servidor exige autorización o bloquea la petición (HTTP $code)"
+                    code in 200..299 -> "Página responde (HTTP $code); reproducción aún sin confirmar"
+                    code == 404 -> "HTTP 404: página o embed no encontrado"
+                    code == 401 || code == 403 -> "HTTP $code: acceso bloqueado; no se marca como disponible"
                     else -> "Respuesta HTTP $code"
                 }, reachable)
             } finally { c.disconnect() }
