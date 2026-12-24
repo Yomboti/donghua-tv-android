@@ -1,8 +1,18 @@
 package com.yomboti.donghuatv
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -37,9 +47,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -188,11 +195,16 @@ fun sortEmbeds(list: List<String>): List<String> =
 // ---------- Log de diagnóstico visible ----------
 object Diag {
     val lines = mutableStateListOf<String>()
+    private val mainHandler = Handler(Looper.getMainLooper())
     fun log(msg: String) {
         val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
-        lines.add("[$t] $msg")
-        if (lines.size > 120) lines.removeAt(0)
+        val line = "[$t] $msg"
         try { android.util.Log.d("DonghuaDiag", msg) } catch (_: Throwable) {}
+        // Compose observa esta lista; escribirla en el hilo principal evita carreras con la red.
+        mainHandler.post {
+            lines.add(line)
+            if (lines.size > 120) lines.removeAt(0)
+        }
     }
     fun dump(): String = lines.joinToString("\n")
 }
@@ -256,44 +268,91 @@ fun extractMdEmbeds(html: String): List<String> {
 fun httpGet(url: String, headers: Map<String, String> = emptyMap()): Pair<String, Map<String, String>> {
     val c = URL(url).openConnection() as HttpURLConnection
     c.instanceFollowRedirects = true
-    c.connectTimeout = 15000; c.readTimeout = 20000
-    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+    c.connectTimeout = 15000
+    c.readTimeout = 20000
+    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
     c.setRequestProperty("Accept-Encoding", "identity")
-    c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+    c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
     c.setRequestProperty("Accept-Language", "es-CU,es;q=0.9,en;q=0.8")
     headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
-    val code = c.responseCode
-    val raw: ByteArray = try { c.inputStream.readBytes() } catch (e: Exception) {
-        try { c.errorStream?.readBytes() ?: ByteArray(0) } catch (_: Exception) { ByteArray(0) }
-    }
-    val isGzip = raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()
-    val bodyBytes = if (isGzip) {
-        try { java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(raw)).readBytes() }
-        catch (e: Exception) { Diag.log("gzip ERROR ${e.message}"); raw }
-    } else raw
-    val body = bodyBytes.toString(Charsets.UTF_8)
-    val declaredLen = try { c.contentLengthLong } catch (_: Throwable) { -1L }
-    Diag.log("GET $url -> $code (${body.length} bytes) lenCabecera=$declaredLen packer=${body.split("eval(function(p,a,c,k,e,d)").size - 1}")
-    val hdrs = mutableMapOf<String, String>()
-    c.headerFields.forEach { (k, v) -> if (k != null && v.isNotEmpty()) hdrs[k.lowercase()] = v.joinToString(", ") }
-    hdrs["__code__"] = code.toString()
-    c.disconnect()
-    return body to hdrs
-}
 
+    try {
+        val code = c.responseCode
+        val declaredLen = try { c.contentLengthLong } catch (_: Throwable) { -1L }
+        val transferEncoding = c.getHeaderField("Transfer-Encoding") ?: "none"
+        val contentEncoding = c.getHeaderField("Content-Encoding") ?: "identity"
+        val contentType = c.getHeaderField("Content-Type") ?: "unknown"
+        val bytes = java.io.ByteArrayOutputStream()
+        var readError: String? = null
+        val input = try {
+            c.inputStream
+        } catch (e: Exception) {
+            readError = "${e.javaClass.simpleName}: ${e.message}"
+            c.errorStream
+        }
+        if (input != null) {
+            try {
+                input.use { stream ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        if (count > 0) bytes.write(buffer, 0, count)
+                    }
+                }
+            } catch (e: Exception) {
+                // Conserva los bytes recibidos antes de una interrupción de red.
+                readError = "${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+
+        val raw = bytes.toByteArray()
+        val isGzip = raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()
+        val bodyBytes = if (isGzip) {
+            try { java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(raw)).readBytes() }
+            catch (e: Exception) {
+                Diag.log("HTTP gzip ERROR ${e.message}; bytesRaw=${raw.size}")
+                raw
+            }
+        } else raw
+        val body = bodyBytes.toString(Charsets.UTF_8)
+        val hdrs = mutableMapOf<String, String>()
+        c.headerFields.forEach { (k, v) ->
+            if (k != null && v.isNotEmpty()) {
+                // No dividir Set-Cookie por la coma que aparece en Expires.
+                hdrs[k.lowercase()] = if (k.equals("set-cookie", true)) v.joinToString("\n") else v.joinToString(", ")
+            }
+        }
+        hdrs["__code__"] = code.toString()
+        Diag.log(
+            "GET $url -> $code bytes=${bodyBytes.size} declared=$declaredLen " +
+                "transfer=$transferEncoding encoding=$contentEncoding type=$contentType " +
+                "packer=${body.split("eval(function(p,a,c,k,e,d)").size - 1}" +
+                (readError?.let { " readError=$it" } ?: "")
+        )
+        return body to hdrs
+    } finally {
+        c.disconnect()
+    }
+}
 suspend fun mdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatchers.IO) {
     var lastOut: List<String> = emptyList()
-    for (attempt in 1..3) {
+    for (attempt in 1..2) {
         try {
             val html = httpGet(mdEpUrl(slug, n)).first
             val out = extractMdEmbeds(html)
             Diag.log("MD ep$n intento$attempt embeds=${out.size} " + out.take(2).joinToString(" | "))
             if (out.isNotEmpty()) return@withContext out
             lastOut = out
-            if (attempt < 3) { Diag.log("MD ep$n pagina corta (${html.length} bytes), reintentando..."); delay(700) }
+            if (attempt < 2 && html.length < 20000) {
+                Diag.log("MD ep$n respuesta corta (${html.length} chars), segundo intento puntual")
+                delay(700)
+            } else {
+                break
+            }
         } catch (e: Exception) { Diag.log("MD ep$n intento$attempt ERROR ${e.message}") }
     }
-    Diag.log("MD ep$n SIN embeds tras 3 intentos")
+    Diag.log("MD ep$n SIN embeds tras 2 intentos")
     lastOut
 }
 
@@ -317,7 +376,7 @@ suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
         val csrf = Regex("""name="csrf-token" content="([^"]+)"""").find(html)?.groupValues?.get(1) ?: run { Diag.log("SD ep$n sin CSRF"); return@withContext emptyList() }
         val vid = Regex("""data-video-id="(\d+)"""").find(html)?.groupValues?.get(1) ?: run { Diag.log("SD ep$n sin video-id"); return@withContext emptyList() }
         val cookieRaw = hdrs["set-cookie"] ?: ""
-        val cookie = cookieRaw.split(", ").map { it.substringBefore(";") }.filter { it.contains("=") }.joinToString("; ")
+        val cookie = cookieRaw.split("\n").map { it.substringBefore(";").trim() }.filter { it.contains("=") }.joinToString("; ")
         val out = mutableListOf<String>()
         for (idx in 0..3) {
             try {
@@ -325,7 +384,7 @@ suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
                 val conn = URL("https://seriesdonghua.com/api/player/get-server").openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
                 conn.connectTimeout = 15000; conn.readTimeout = 20000
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8)")
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Accept-Encoding", "identity")
                 conn.setRequestProperty("X-CSRF-TOKEN", csrf)
@@ -334,7 +393,10 @@ suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
                 conn.setRequestProperty("Referer", epUrl)
                 if (cookie.isNotEmpty()) conn.setRequestProperty("Cookie", cookie)
                 conn.outputStream.use { it.write(body.toByteArray()) }
-                val resp = conn.inputStream.bufferedReader().readText()
+                val apiCode = conn.responseCode
+                val apiStream = if (apiCode in 200..299) conn.inputStream else conn.errorStream
+                val resp = apiStream?.bufferedReader()?.use { it.readText() } ?: ""
+                if (apiCode !in 200..299) Diag.log("SD server$idx HTTP $apiCode body=${resp.take(120)}")
                 val emb = Regex(""""embed_url"\s*:\s*"([^"]+)"""").find(resp)?.groupValues?.get(1)
                 Diag.log("SD server$idx -> " + (emb?.take(70) ?: "sin embed"))
                 if (emb != null) out.add(emb.replace("\\/", "/"))
@@ -343,18 +405,32 @@ suspend fun sdEmbeds(slug: String, n: Int): List<String> = withContext(Dispatche
         }
         Diag.log("SD ep$n embeds=${out.size}")
         out
-    } catch (e: Exception) { emptyList() }
+    } catch (e: Exception) {
+        Diag.log("SD ep$n FATAL ${e.javaClass.simpleName}: ${e.message}")
+        emptyList()
+    }
 }
 
 // ---------- Main ----------
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.log("APP onCreate sdk=${Build.VERSION.SDK_INT} package=$packageName")
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Acc, background = Bg, surface = Panel)) {
                 DonghuaApp()
             }
         }
+    }
+    override fun onResume() { super.onResume(); Diag.log("APP onResume") }
+    override fun onPause() { Diag.log("APP onPause"); super.onPause() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        Diag.log("APP windowFocus=$hasFocus")
+    }
+    override fun onDestroy() {
+        Diag.log("APP onDestroy changingConfigurations=$isChangingConfigurations")
+        super.onDestroy()
     }
 }
 
@@ -371,10 +447,18 @@ fun DonghuaApp() {
     var embedList by remember { mutableStateOf<List<String>>(emptyList()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        catalog = loadCatalog(ctx)
-        loading = false
+        try {
+            catalog = loadCatalog(ctx)
+            Diag.log("CATALOG loaded entries=${catalog.size}")
+        } catch (e: Exception) {
+            catalogError = e.message ?: e.javaClass.simpleName
+            Diag.log("CATALOG ERROR ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            loading = false
+        }
     }
 
     val results = remember(query, catalog) {
@@ -389,25 +473,30 @@ fun DonghuaApp() {
     }
 
     suspend fun loadEpisode(s: SeriesItem, n: Int) {
-        busy = true; status = "Buscando reproductor…"; embedUrl = null; embedList = emptyList()
-        val embeds = mutableListOf<String>()
-        if (s.md.isNotEmpty() && n <= s.mdLe) embeds += mdEmbeds(s.md, n)
-        if (s.sd.isNotEmpty() && n <= s.sdLe) embeds += sdEmbeds(s.sd, n)
-        if (embeds.isEmpty() && s.sd.isNotEmpty() && n <= s.sdLe) {
-            Diag.log("EP sin embeds con MD+SD, reintentando SD una vez")
-            embeds += sdEmbeds(s.sd, n)
+        busy = true
+        status = "Buscando el enlace del episodio…"
+        embedUrl = null
+        embedList = emptyList()
+        try {
+            val embeds = mutableListOf<String>()
+            // SD primero: MD ha entregado HTML incompleto en algunas sesiones.
+            if (s.sd.isNotEmpty() && n <= s.sdLe) embeds += sdEmbeds(s.sd, n)
+            if (embeds.isEmpty() && s.md.isNotEmpty() && n <= s.mdLe) embeds += mdEmbeds(s.md, n)
+            val sorted = sortEmbeds(embeds)
+            embedList = sorted
+            embedUrl = sorted.firstOrNull()
+            Diag.log("ORDER " + sorted.joinToString(" | ") { "${serverRank(it)}:${hostOf(it)}" })
+            Diag.log("EP ${s.t} #$n enlaces=${sorted.size} primero=${sorted.firstOrNull()?.take(80) ?: "NINGUNO"}")
+            status = if (sorted.isEmpty()) "No se encontró un enlace utilizable. Puedes abrir la ficha en el navegador."
+                else "Enlace localizado; todavía falta confirmar que el vídeo reproduzca."
+        } catch (e: Exception) {
+            Diag.log("EP ${s.t} #$n ERROR ${e.javaClass.simpleName}: ${e.message}")
+            embedUrl = null
+            embedList = emptyList()
+            status = "No se pudo preparar este episodio. Revisa el diagnóstico."
+        } finally {
+            busy = false
         }
-        if (embeds.isEmpty() && s.md.isNotEmpty() && n <= s.mdLe) {
-            Diag.log("EP sin embeds, reintentando MD una vez")
-            embeds += mdEmbeds(s.md, n)
-        }
-        val sorted = sortEmbeds(embeds)
-        embedList = sorted
-        embedUrl = sorted.firstOrNull()
-        Diag.log("ORDER " + sorted.joinToString(" | ") { "${serverRank(it)}:${hostOf(it)}" })
-        Diag.log("EP ${s.t} #$n total=${sorted.size} primero=${sorted.firstOrNull()?.take(80) ?: "NINGUNO"}")
-        status = if (embeds.isEmpty()) "Sin reproductor directo: abre el episodio en el navegador." else "Reproductor listo"
-        busy = false
     }
 
     BackHandler(selected != null) { selected = null }
@@ -478,6 +567,11 @@ fun DonghuaApp() {
                                 Text("Cargando catálogo…", color = Mut)
                             }
                         }
+                    } else if (catalogError != null) {
+                        Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("No se pudo abrir el catálogo", color = Txt, fontWeight = FontWeight.Bold)
+                            Text(catalogError ?: "Error desconocido", color = Mut, fontSize = 12.sp)
+                        }
                     } else if (results.isEmpty()) {
                         Text("Nada parecido con eso. Prueba con otra palabra.", color = Mut, modifier = Modifier.padding(16.dp))
                     } else {
@@ -513,7 +607,11 @@ fun DonghuaApp() {
                             embedList.forEachIndexed { idx, u ->
                                 FilterChip(
                                     selected = u == embedUrl,
-                                    onClick = { embedUrl = u; status = "Reproductor listo" },
+                                    onClick = {
+                                embedUrl = u
+                                status = "Servidor seleccionado; reproducción no confirmada."
+                                Diag.log("Server selected host=${hostOf(u)}")
+                            },
                                     label = { Text("Server ${idx + 1}") }
                                 )
                             }
@@ -542,7 +640,7 @@ fun DonghuaApp() {
                         }
                     }
                     Text(
-                        "Episodios 1–${s.le} verificados · Toca uno para cargarlo aquí, sin salir.",
+                        "Episodios 1–${s.le} disponibles según el catálogo · toca uno para probarlo aquí.",
                         color = Mut, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
                     )
                     LazyVerticalGrid(
@@ -597,81 +695,266 @@ fun SeriesCard(item: SeriesItem, onClick: () -> Unit) {
 @Composable
 fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, ep: Int, embeds: List<String>, onEpisodeEnded: () -> Unit = {}, openExternal: (String) -> Unit) {
     val ctx = LocalContext.current
-    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    val activity = ctx as? Activity
     var webView by remember { mutableStateOf<android.webkit.WebView?>(null) }
-    DisposableEffect(Unit) {
-        onDispose {
-            player?.release(); player = null
-            webView?.destroy(); webView = null
-        }
-    }
     var autoNext by remember { mutableStateOf(true) }
     var nextFiredFor by remember { mutableStateOf<String?>(null) }
+    var playbackStarted by remember { mutableStateOf(false) }
+    var pageLoading by remember { mutableStateOf(embedUrl != null) }
+    var pageProgress by remember { mutableIntStateOf(0) }
+    var pageError by remember { mutableStateOf<String?>(null) }
+    var rendererFailed by remember { mutableStateOf(false) }
+    var retryKey by remember { mutableIntStateOf(0) }
+    var customView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<android.webkit.WebChromeClient.CustomViewCallback?>(null) }
+    var fullScreen by remember { mutableStateOf(false) }
+    var previousSystemUi by remember { mutableIntStateOf(0) }
+    var previousWindowFlags by remember { mutableIntStateOf(activity?.window?.attributes?.flags ?: 0) }
+
+    val hideCustomView: () -> Unit = {
+        val view = customView
+        val decor = activity?.window?.decorView as? FrameLayout
+        if (view != null) (view.parent as? ViewGroup)?.removeView(view)
+        customView = null
+        val callback = customViewCallback
+        customViewCallback = null
+        try { callback?.onCustomViewHidden() } catch (_: Throwable) {}
+        val window = activity?.window
+        if (window != null) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if ((previousWindowFlags and WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
+            if ((previousWindowFlags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            } else {
+                decor?.systemUiVisibility = previousSystemUi
+            }
+        }
+        fullScreen = false
+        Diag.log("WV fullscreen EXIT")
+    }
+
+    BackHandler(enabled = fullScreen) { hideCustomView() }
+
+    LaunchedEffect(embedUrl, retryKey) {
+        pageLoading = embedUrl != null
+        pageProgress = 0
+        pageError = null
+        rendererFailed = false
+        playbackStarted = false
+        nextFiredFor = null
+        if (embedUrl != null) {
+            Diag.log("PLAYER page load started")
+            delay(30000)
+            if (pageLoading) {
+                pageLoading = false
+                pageError = "El servidor no terminó de cargar en 30 segundos. No se ha confirmado reproducción."
+                Diag.log("WV TIMEOUT 30000ms url=${embedUrl.take(100)}")
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val view = customView
+            if (view != null) (view.parent as? ViewGroup)?.removeView(view)
+            val callback = customViewCallback
+            customViewCallback = null
+            try { callback?.onCustomViewHidden() } catch (_: Throwable) {}
+            val window = activity?.window
+            if (window != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if ((previousWindowFlags and WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                }
+                if ((previousWindowFlags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                if (Build.VERSION.SDK_INT >= 30) {
+                    window.insetsController?.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                } else {
+                    (window.decorView as? View)?.systemUiVisibility = previousSystemUi
+                }
+            }
+        }
+    }
     LaunchedEffect(embedUrl, autoNext) {
         if (embedUrl == null || !autoNext) return@LaunchedEffect
         Diag.log("AUTO-NEXT vigilando fin de episodio (cada 2.5s)")
         while (isActive) {
             delay(2500)
             val wv = webView ?: continue
-            val script = "(function(){try{var v=document.querySelector('video');if(v){if(v.ended)return 'ended';if(v.duration>0&&v.currentTime>0&&(v.duration-v.currentTime)<3)return 'ended';return 'playing';}var j=null;try{j=window.jwplayer&&jwplayer();}catch(e){}if(j){try{if(j.getState&&j.getState()==='idle')return 'ended';}catch(e){}}var dm=null;try{dm=window.DM&&DM.player;}catch(e){}if(dm&&dm.ended)return 'ended';return 'novideo';}catch(e){return 'novideo';}})()"
+            val script = """
+                (function() {
+                  try {
+                    var v = document.querySelector('video');
+                    if (v) {
+                      if (v.ended) return 'ended';
+                      if (!v.paused && !v.seeking && v.readyState >= 2 && v.currentTime > 0.5) return 'playing';
+                    }
+                    try {
+                      var j = window.jwplayer && jwplayer();
+                      if (j && j.getState) {
+                        var state = j.getState();
+                        if (state === 'complete') return 'ended';
+                        if (state === 'playing') return 'playing';
+                      }
+                    } catch (e) {}
+                    try {
+                      var dm = window.DM && DM.player;
+                      if (dm && dm.ended === true) return 'ended';
+                      if (dm && (dm.isPlaying === true || dm.playing === true)) return 'playing';
+                    } catch (e) {}
+                    return 'waiting';
+                  } catch (e) { return 'waiting'; }
+                })()
+            """.trimIndent()
             wv.evaluateJavascript(script) { result ->
                 val state = (result ?: "").trim().removeSurrounding("\"")
-                if (state == "ended" && nextFiredFor != embedUrl) {
+                if (state == "playing") playbackStarted = true
+                if (state == "ended" && playbackStarted && nextFiredFor != embedUrl) {
                     nextFiredFor = embedUrl
-                    Diag.log("AUTO-NEXT fin detectado en el reproductor")
+                    Diag.log("AUTO-NEXT fin detectado después de iniciar reproducción")
                     onEpisodeEnded()
                 }
             }
         }
     }
     Column(Modifier.fillMaxWidth().background(Color.Black, RoundedCornerShape(16.dp))) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-            if (embedUrl != null) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+            if (embedUrl != null && !rendererFailed) {
+                key(retryKey) {
                 AndroidView(factory = { c ->
                     android.webkit.WebView(c).apply {
                         webView = this
+                        setBackgroundColor(android.graphics.Color.BLACK)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.setSupportZoom(true)
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
-                        settings.allowFileAccess = true
-                        settings.allowContentAccess = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
                         @Suppress("DEPRECATION")
                         settings.setGeolocationEnabled(false)
                         settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                         try {
                             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
                             android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         } catch (_: Throwable) {}
                         webChromeClient = object : android.webkit.WebChromeClient() {
                             override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
-                                if (newProgress == 100) Diag.log("WV progress 100")
+                                pageProgress = newProgress
+                                if (newProgress == 100) {
+                                    pageLoading = false
+                                    Diag.log("WV progress 100 (página, no confirma vídeo)")
+                                }
                             }
                             override fun onConsoleMessage(cm: android.webkit.ConsoleMessage?): Boolean {
-                                Diag.log("WV console ${cm?.message()?.take(120)}")
+                                Diag.log("WV console ${cm?.messageLevel()?.name} L${cm?.lineNumber()} ${cm?.message()?.take(170)}")
                                 return true
+                            }
+                            override fun onShowCustomView(
+                                view: View?,
+                                callback: android.webkit.WebChromeClient.CustomViewCallback?
+                            ) {
+                                val actualView = view
+                                val window = activity?.window
+                                val decor = window?.decorView as? FrameLayout
+                                if (actualView == null || window == null || decor == null || customView != null) {
+                                    Diag.log("WV fullscreen request rejected")
+                                    callback?.onCustomViewHidden()
+                                    return
+                                }
+                                previousSystemUi = decor.systemUiVisibility
+                                previousWindowFlags = window.attributes.flags
+                                (actualView.parent as? ViewGroup)?.removeView(actualView)
+                                decor.addView(actualView, FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                ))
+                                customView = actualView
+                                customViewCallback = callback
+                                fullScreen = true
+                                window.addFlags(
+                                    WindowManager.LayoutParams.FLAG_FULLSCREEN or
+                                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                                )
+                                if (Build.VERSION.SDK_INT >= 30) {
+                                    window.insetsController?.let { controller ->
+                                        controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                                        controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                    }
+                                } else {
+                                    decor.systemUiVisibility = (
+                                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                    )
+                                }
+                                Diag.log("WV fullscreen ENTER: lo solicitó el servidor; Atrás lo cierra")
+                            }
+                            override fun onHideCustomView() { hideCustomView() }
+                            override fun onCloseWindow(window: android.webkit.WebView?) {
+                                Diag.log("WV popup close")
                             }
                         }
                         webViewClient = object : android.webkit.WebViewClient() {
                             override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                pageLoading = true
+                                pageError = null
                                 Diag.log("WV start ${url?.take(90)}")
                             }
+                            override fun onPageCommitVisible(view: android.webkit.WebView?, url: String?) {
+                                pageLoading = false
+                                Diag.log("WV page visible ${url?.take(100)}")
+                            }
                             override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                                Diag.log("WV finish ${url?.take(90)}")
+                                pageLoading = false
+                                Diag.log("WV finish ${url?.take(100)} (no confirma vídeo)")
                             }
-                            @Suppress("OVERRIDE_DEPRECATION")
-                            override fun onReceivedError(view: android.webkit.WebView?, errorCode: Int, description: String?, failingUrl: String?) {
-                                Diag.log("WV error $errorCode $description @ ${failingUrl?.take(90)}")
+                            override fun onReceivedError(
+                                view: android.webkit.WebView?,
+                                request: android.webkit.WebResourceRequest?,
+                                error: android.webkit.WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    pageLoading = false
+                                    val desc = error?.description?.toString() ?: "Error de red"
+                                    pageError = "No se pudo abrir el reproductor: $desc"
+                                    Diag.log("WV MAIN ERROR ${error?.errorCode} $desc @ ${request.url}")
+                                }
                             }
-                            override fun onReceivedHttpError(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?, errorResponse: android.webkit.WebResourceResponse?) {
-                                val bodyTxt = try {
-                                    val st = errorResponse?.data?.readBytes()?.toString(Charsets.UTF_8) ?: ""
-                                    st.replace(Regex("\\s+"), " ").take(160)
-                                } catch (_: Throwable) { "" }
-                                Diag.log("WV HTTP ${errorResponse?.statusCode} @ ${request?.url?.toString()?.take(90)} body=$bodyTxt")
+                            override fun onReceivedHttpError(
+                                view: android.webkit.WebView?,
+                                request: android.webkit.WebResourceRequest?,
+                                response: android.webkit.WebResourceResponse?
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    val code = response?.statusCode ?: -1
+                                    pageLoading = false
+                                    pageError = "El servidor respondió HTTP $code."
+                                    Diag.log("WV MAIN HTTP $code @ ${request.url}")
+                                }
+                            }
+                            override fun onRenderProcessGone(
+                                view: android.webkit.WebView,
+                                detail: android.webkit.RenderProcessGoneDetail
+                            ): Boolean {
+                                rendererFailed = true
+                                pageLoading = false
+                                pageError = "El proceso interno del reproductor se cerró. La aplicación sigue abierta."
+                                Diag.log("WV RENDERER_GONE crashed=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}")
+                                try { (view.parent as? ViewGroup)?.removeView(view) } catch (_: Throwable) {}
+                                webView = null
+                                try { view.destroy() } catch (_: Throwable) {}
+                                return true
                             }
                         }
                         val ref = if (embedUrl.contains("ok.ru") || embedUrl.contains("rumble") || embedUrl.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
@@ -684,8 +967,21 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                         Diag.log("WV update -> $embedUrl ref=$ref2")
                         wv.loadUrl(embedUrl, mapOf("Referer" to ref2))
                     }
-                }, modifier = Modifier.fillMaxSize())
-            } else {
+                },
+                onRelease = { released ->
+                    if (webView === released) {
+                        Diag.log("WV onRelease: liberando WebView")
+                        try { released.stopLoading() } catch (_: Throwable) {}
+                        released.webChromeClient = null
+                        released.webViewClient = null
+                        released.destroy()
+                        webView = null
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+                )
+                }
+            } else if (embedUrl == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
                         if (busy) {
@@ -701,6 +997,41 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                     }
                 }
             }
+
+            if (embedUrl != null && pageLoading && !rendererFailed) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
+                    color = Color(0xDD11111C),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Cargando página del servidor… $pageProgress%", color = Txt, fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
+                }
+            }
+            if (embedUrl != null && pageError != null) {
+                Surface(
+                    modifier = Modifier.align(Alignment.Center).padding(12.dp),
+                    color = Color(0xF0141422),
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Line)
+                ) {
+                    Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("No se pudo mostrar el reproductor", color = Txt, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(pageError ?: "", color = Mut, fontSize = 12.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                pageError = null
+                                rendererFailed = false
+                                retryKey++
+                                pageLoading = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Acc2)
+                        ) { Text("Reintentar") }
+                    }
+                }
+            }
         }
         Row(
             Modifier.fillMaxWidth().background(Panel).padding(12.dp),
@@ -710,6 +1041,9 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                 Text("${s.t} — Episodio $ep", color = Txt, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(if (autoNext) "Siguiente automatico: SI (toca para quitar)" else "Siguiente automatico: NO (toca para poner)", color = if (autoNext) Color(0xFF8BE99B) else Mut, fontSize = 11.sp, modifier = Modifier.clickable { autoNext = !autoNext; Diag.log("AUTO-NEXT=${autoNext}") })
                 Text(status, color = Mut, fontSize = 11.sp)
+                if (embedUrl != null) {
+                    Text("Página cargada no significa que el vídeo ya esté reproduciendo.", color = Mut, fontSize = 10.sp)
+                }
             }
             val fallback = embeds.firstOrNull()
                 ?: (if (s.md.isNotEmpty()) mdEpUrl(s.md, ep) else sdEpUrl(s.sd, ep))
@@ -718,7 +1052,7 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                     onClick = { Diag.log("Boton siguiente episodio"); onEpisodeEnded() },
                     colors = ButtonDefaults.buttonColors(containerColor = Acc2),
                     shape = RoundedCornerShape(12.dp)
-                ) { Text("Siguiente ep. $ep", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                ) { Text("Siguiente ep. ${ep + 1}", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             }
             Spacer(Modifier.width(8.dp))
             Button(

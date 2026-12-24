@@ -1,22 +1,15 @@
 # Donghua TV — Android
 
-App Android (Kotlin + Jetpack Compose) para ver series donghua en español.
+Aplicación Android en Kotlin + Jetpack Compose para buscar series donghua subtituladas en español.
 
-- Catálogo completo (657 series) con conteo de capítulos verificado por serie.
-- Buscador tolerante a faltas: escribe parecido y salen las series más cercanas.
-- Al tocar una serie eliges el episodio dentro de la app.
-- El reproductor pide el video real del capítulo (sin cargar la página de la fuente) y lo reproduce en la pantalla de la app.
-- Si un servidor bloquea la incrustación, hay botón **Abrir en navegador** por episodio.
+- Catálogo y buscador de series.
+- Al elegir un episodio, la app consulta las fuentes configuradas y abre el reproductor incrustado dentro de la aplicación.
+- La compatibilidad depende del servidor de vídeo y de Android WebView. Que una página termine de cargar **no significa** que el vídeo haya comenzado.
+- El reproductor admite el modo de pantalla completa solicitado por el servidor. El botón Atrás vuelve a la pantalla de la serie.
+- Los errores de carga y los cierres del motor WebView se muestran en el área del reproductor y quedan registrados en el diagnóstico.
 
 ## Compilar el APK
 
-Opción A (GitHub Actions): este repo trae `.github/workflows/build-apk.yml`.
-En la pestaña Actions ejecuta **Build Donghua TV APK** y descarga el artefacto `DonghuaTV-debug`.
+La compilación se realiza con GitHub Actions mediante el workflow **Build Donghua TV APK**. Al terminar, descarga el artefacto **DonghuaTV-apks**, que contiene las variantes debug y release.
 
-Opción B (local): necesitas JDK 17 + Android SDK 34.
-```bash
-./gradlew :app:assembleDebug
-# APK en app/build/outputs/apk/debug/app-debug.apk
-```
-
-Requisitos: Android 8.0+ (API 26+), internet para pedir el reproductor del capítulo.
+Requisitos: Android 8.0 (API 26) o posterior e internet para consultar episodios.
