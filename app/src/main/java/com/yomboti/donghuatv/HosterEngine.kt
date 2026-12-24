@@ -77,7 +77,7 @@ object HosterEngine {
     }
     private fun unpackPage(source: String): String {
         return packerCall.findAll(source).mapNotNull { match ->
-            val payload = match.groupValues[1].replace("\\\\'", "'")
+            val payload = match.groupValues[1].replace("\\'", "'")
             val radix = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
             val words = match.groupValues[4].split("|")
             runCatching { unpack(payload, radix, words) }.getOrNull()
