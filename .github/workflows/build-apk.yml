@@ -49,6 +49,8 @@ jobs:
           else
             echo "AVISO: sin secretos de firma; release saldra sin firmar"
           fi
+      - name: Validate bundled resolver JavaScript
+        run: node --check app/src/main/assets/kino_resolver.js
       - name: Build APKs
         run: |
           chmod +x gradlew
