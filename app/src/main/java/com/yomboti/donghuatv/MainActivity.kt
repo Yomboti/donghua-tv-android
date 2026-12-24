@@ -542,9 +542,18 @@ fun DonghuaApp() {
                     referer = if (url.contains("ok.ru") || url.contains("rumble") || url.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
                 )
                 try {
-                    direct = HosterEngine.resolveDirect(candidate)
-                    if (direct != null) { directCandidateUrl = url; break }
-                    Diag.log("RESOLVER ${candidate.label}: sin flujo directo; conserva reproductor embebido")
+                    val resolved = HosterEngine.resolveDirect(candidate)
+                    if (resolved != null) {
+                        val mediaProbe = HosterEngine.probeMedia(resolved)
+                        Diag.log("RESOLVER MEDIA_PROBE ${candidate.label} HTTP=${mediaProbe.status} ok=${mediaProbe.reachable}")
+                        if (mediaProbe.reachable) {
+                            direct = resolved
+                            directCandidateUrl = url
+                            break
+                        }
+                    } else {
+                        Diag.log("RESOLVER ${candidate.label}: sin flujo directo; conserva reproductor embebido")
+                    }
                 } catch (e: Exception) {
                     Diag.log("RESOLVER ${candidate.label} ERROR ${e.javaClass.simpleName}: ${e.message}")
                 }
