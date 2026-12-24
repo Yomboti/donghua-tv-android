@@ -181,7 +181,7 @@ object HosterEngine {
                     }
                 }
                 val prefix = out.toByteArray()
-                val text = prefix.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\\n', '\\r', '\\t')
+                val text = prefix.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
                 val lower = text.take(512).lowercase(Locale.ROOT)
                 val isHtml = lower.startsWith("<!doctype html") || lower.startsWith("<html") || lower.contains("<html")
                 val isHls = text.startsWith("#EXTM3U")
