@@ -1115,11 +1115,11 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                     } catch (e) {}
                     function mediaKind(raw) {
                       var u = String(raw || '').toLowerCase();
-                      if (/\\.m3u8(?:$|[?#])/.test(u)) return 'hls_manifest';
-                      if (/\\.mpd(?:$|[?#])/.test(u)) return 'dash_manifest';
-                      if (/\\.(mp4|m4v|webm|mov)(?:$|[?#])/.test(u)) return 'video_file';
-                      if (/\\.(m4s|ts|aac|m4a|mp3)(?:$|[?#])/.test(u)) return 'media_segment';
-                      if (/(videoplayback|manifest|playlist|master\\.json|segment|chunk)/.test(u)) return 'possible_media';
+                      if (/\.m3u8(?:$|[?#])/.test(u)) return 'hls_manifest';
+                      if (/\.mpd(?:$|[?#])/.test(u)) return 'dash_manifest';
+                      if (/\.(mp4|m4v|webm|mov)(?:$|[?#])/.test(u)) return 'video_file';
+                      if (/\.(m4s|ts|aac|m4a|mp3)(?:$|[?#])/.test(u)) return 'media_segment';
+                      if (/(videoplayback|manifest|playlist|master\.json|segment|chunk)/.test(u)) return 'possible_media';
                       return '';
                     }
                     var resources = [];
