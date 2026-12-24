@@ -473,6 +473,7 @@ fun DonghuaApp() {
     var embedUrl by remember { mutableStateOf<String?>(null) }
     var embedList by remember { mutableStateOf<List<String>>(emptyList()) }
     var playerHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var selectedServerUrl by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf<String?>(null) }
@@ -510,13 +511,14 @@ fun DonghuaApp() {
         episodeJob?.cancel()
         episodeRequestId++
         selected = s; curEp = 1
-        embedUrl = null; embedList = emptyList(); playerHeaders = emptyMap(); status = "Elige un episodio"
+        embedUrl = null; embedList = emptyList(); playerHeaders = emptyMap(); selectedServerUrl = null; status = "Elige un episodio"
     }
 
     suspend fun loadEpisode(s: SeriesItem, n: Int) {
         val requestId = ++episodeRequestId
         busy = true
         status = "Buscando servidores y preparando reproducción…"
+        selectedServerUrl = null
         checkerVisible = false
         serverChecks = runCatching {
             ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).all
@@ -708,13 +710,14 @@ fun DonghuaApp() {
                                         }) { Text("Comprobar", fontSize = 10.sp) }
                                         TextButton(onClick = {
                                             embedUrl = u
+                                            selectedServerUrl = u
                                             playerHeaders = emptyMap()
                                             serverChecks = serverChecks + (key to "Página abierta; vídeo no confirmado")
                                             ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).edit().putString(key, "Página abierta; vídeo no confirmado").apply()
                                             status = "Probando ${serverLabel(u)}: espera a ver si el vídeo avanza."
                                             Diag.log("CHECK open ep=$curEp host=${hostOf(u)}")
                                         }) { Text("Probar", fontSize = 11.sp) }
-                                        if (embedUrl == u) {
+                                        if (selectedServerUrl == u) {
                                             TextButton(onClick = {
                                                 serverChecks = serverChecks + (key to "Reproducción confirmada")
                                                 ctx.getSharedPreferences("server_checks", android.content.Context.MODE_PRIVATE).edit().putString(key, "Reproducción confirmada").apply()
