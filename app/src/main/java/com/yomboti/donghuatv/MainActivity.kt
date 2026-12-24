@@ -34,6 +34,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.mutableStateListOf
@@ -1033,32 +1036,42 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
             }
         }
         Row(
-            Modifier.fillMaxWidth().background(Panel).padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("${s.t} — Episodio $ep", color = Txt, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(if (autoNext) "Siguiente automatico: SI (toca para quitar)" else "Siguiente automatico: NO (toca para poner)", color = if (autoNext) Color(0xFF8BE99B) else Mut, fontSize = 11.sp, modifier = Modifier.clickable { autoNext = !autoNext; Diag.log("AUTO-NEXT=${autoNext}") })
-                Text(status, color = Mut, fontSize = 11.sp)
-                if (embedUrl != null) {
-                    Text("Página cargada no significa que el vídeo ya esté reproduciendo.", color = Mut, fontSize = 10.sp)
+            Column(Modifier.weight(1f).padding(end = 4.dp)) {
+                Text("${s.t} · Ep. $ep", color = Txt, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(
+                    status.ifBlank { if (autoNext) "Siguiente automático activado" else "Siguiente automático desactivado" },
+                    color = Mut, fontSize = 10.sp, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = { autoNext = !autoNext; Diag.log("AUTO-NEXT=${autoNext}") },
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(Icons.Filled.Autorenew, contentDescription = if (autoNext) "Desactivar siguiente automático" else "Activar siguiente automático",
+                    tint = if (autoNext) Color(0xFF8BE99B) else Mut, modifier = Modifier.size(21.dp))
+            }
+            if (ep < s.le) {
+                IconButton(
+                    onClick = { Diag.log("Boton siguiente episodio"); onEpisodeEnded() },
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Siguiente episodio", tint = Acc2, modifier = Modifier.size(24.dp))
                 }
             }
             val fallback = embeds.firstOrNull()
                 ?: (if (s.md.isNotEmpty()) mdEpUrl(s.md, ep) else sdEpUrl(s.sd, ep))
-            if (ep < s.le) {
-                Button(
-                    onClick = { Diag.log("Boton siguiente episodio"); onEpisodeEnded() },
-                    colors = ButtonDefaults.buttonColors(containerColor = Acc2),
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("Siguiente ep. ${ep + 1}", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-            }
-            Spacer(Modifier.width(8.dp))
-            Button(
+            IconButton(
                 onClick = { openExternal(fallback) },
-                colors = ButtonDefaults.buttonColors(containerColor = Acc),
-                shape = RoundedCornerShape(12.dp)
-            ) { Text("Abrir en navegador", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(Icons.Filled.OpenInBrowser, contentDescription = "Abrir en navegador", tint = Acc, modifier = Modifier.size(21.dp))
+            }
         }
     }
 }
