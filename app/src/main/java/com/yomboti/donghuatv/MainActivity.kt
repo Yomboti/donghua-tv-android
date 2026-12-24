@@ -522,6 +522,7 @@ fun DonghuaApp() {
         )
     }
     var checkerVisible by remember { mutableStateOf(false) }
+    var labVisible by remember { mutableStateOf(false) }
 
     // Guarda el último título y episodio para recuperar el punto al volver a abrir la app.
     val watchPrefs = remember(ctx) { ctx.getSharedPreferences("watch_progress", android.content.Context.MODE_PRIVATE) }
@@ -567,7 +568,7 @@ fun DonghuaApp() {
         episodeRequestId++
         selected = s; curEp = 1
         saveWatchPosition(s, 1)
-        embedUrl = null; embedList = emptyList(); playerHeaders = emptyMap(); selectedServerUrl = null; status = "Elige un episodio"
+        embedUrl = null; embedList = emptyList(); playerHeaders = emptyMap(); selectedServerUrl = null; labVisible = false; status = "Elige un episodio"
     }
 
     suspend fun loadEpisode(s: SeriesItem, n: Int) {
@@ -673,7 +674,7 @@ fun DonghuaApp() {
         episodeJob?.cancel()
         episodeJob = scope.launch { loadEpisode(s, n) }
     }
-    BackHandler(selected != null) { episodeJob?.cancel(); episodeRequestId++; selected = null }
+    BackHandler(selected != null) { if (labVisible) labVisible = false else { episodeJob?.cancel(); episodeRequestId++; selected = null } }
 
     Scaffold(
         containerColor = Bg,
@@ -681,7 +682,7 @@ fun DonghuaApp() {
             Surface(color = Bg) {
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (selected != null) {
-                        IconButton(onClick = { selected = null }) {
+                        IconButton(onClick = { if (labVisible) labVisible = false else selected = null }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver", tint = Txt)
                         }
                     } else {
@@ -759,9 +760,39 @@ fun DonghuaApp() {
                         }
                     }
                 }
+            } else if (labVisible) {
+                TestingLabScreen(
+                    seriesTitle = s.t,
+                    episode = curEp,
+                    embeds = embedList,
+                    runtime = resolverRuntime,
+                    onBack = { labVisible = false },
+                    onOpenEmbed = { url ->
+                        embedUrl = url
+                        selectedServerUrl = url
+                        playerHeaders = emptyMap()
+                        labVisible = false
+                        status = "Abriendo embed original para prueba manual."
+                        Diag.log("LAB WEBVIEW_OPEN host=" + hostOf(url))
+                    },
+                    onPlayDirect = { stream ->
+                        embedUrl = stream.url
+                        selectedServerUrl = stream.server
+                        playerHeaders = stream.headers + ("__mime" to stream.mimeType)
+                        labVisible = false
+                        status = "Probando flujo directo con Media3; falta confirmar vídeo y audio."
+                        Diag.log("LAB MEDIA3_OPEN server=" + stream.server + " mime=" + stream.mimeType + " url=" + stream.url.take(100))
+                    }
+                )
             } else {
                 // ------- Serie: reproductor + episodios -------
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Episodio " + curEp + " · " + embedList.size + " servidor(es)", color = Mut, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { labVisible = true }, enabled = embedList.isNotEmpty() && !busy) {
+                            Text("Laboratorio", color = Acc2, fontSize = 12.sp)
+                        }
+                    }
                     PlayerBox(embedUrl, busy, status, s, curEp, embedList, playerHeaders, onEpisodeEnded = {
                         if (curEp < s.le) {
                             val nxt = curEp + 1
