@@ -161,6 +161,28 @@ fun fuzzyScore(query: String, title: String): Int {
     return score
 }
 
+
+// Orden de servidores probado: primero los que responden 200, VOE (403) al final.
+fun hostOf(u: String): String {
+    val h = u.removePrefix("https://").removePrefix("http://")
+    return h.substringBefore("/").substringBefore("?")
+}
+fun serverRank(u: String): Int {
+    val h = hostOf(u).lowercase()
+    return when {
+        h.contains("ok.ru") || h.contains("odnoklassniki") -> 0
+        h.contains("rumble") -> 1
+        h.contains("dailymotion") -> 2
+        h.contains("embedwish") || h.contains("streamhg") || h.contains("wish") -> 3
+        h.contains("bysekoze") || h.contains("filemoon") || h.contains("fmoon") -> 4
+        h.contains("morencius") -> 5
+        h.contains("voe") -> 9
+        else -> 6
+    }
+}
+fun sortEmbeds(list: List<String>): List<String> =
+    list.distinct().sortedBy { serverRank(it) }
+
 // ---------- Log de diagnóstico visible ----------
 object Diag {
     val lines = mutableStateListOf<String>()
@@ -348,9 +370,11 @@ fun DonghuaApp() {
         if (s.sd.isNotEmpty() && n <= s.sdLe) embeds += sdEmbeds(s.sd, n)
         if (embeds.isEmpty() && s.md.isNotEmpty()) embeds += mdEmbeds(s.md, n)
         if (embeds.isEmpty() && s.sd.isNotEmpty()) embeds += sdEmbeds(s.sd, n)
-        embedList = embeds
-        embedUrl = embeds.firstOrNull()
-        Diag.log("EP ${s.t} #$n total=${embeds.size} primero=${embeds.firstOrNull()?.take(80) ?: "NINGUNO"}")
+        val sorted = sortEmbeds(embeds)
+        embedList = sorted
+        embedUrl = sorted.firstOrNull()
+        Diag.log("ORDER " + sorted.joinToString(" | ") { "${serverRank(it)}:${hostOf(it)}" })
+        Diag.log("EP ${s.t} #$n total=${sorted.size} primero=${sorted.firstOrNull()?.take(80) ?: "NINGUNO"}")
         status = if (embeds.isEmpty()) "Sin reproductor directo: abre el episodio en el navegador." else "Reproductor listo"
         busy = false
     }
@@ -552,6 +576,25 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                         settings.setSupportZoom(true)
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.allowFileAccess = true
+                        settings.allowContentAccess = true
+                        @Suppress("DEPRECATION")
+                        settings.setGeolocationEnabled(false)
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                        try {
+                            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        } catch (_: Throwable) {}
+                        webChromeClient = object : android.webkit.WebChromeClient() {
+                            override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
+                                if (newProgress == 100) Diag.log("WV progress 100")
+                            }
+                            override fun onConsoleMessage(cm: android.webkit.ConsoleMessage?): Boolean {
+                                Diag.log("WV console ${cm?.message()?.take(120)}")
+                                return true
+                            }
+                        }
                         webViewClient = object : android.webkit.WebViewClient() {
                             override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                 Diag.log("WV start ${url?.take(90)}")
@@ -564,7 +607,11 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                                 Diag.log("WV error $errorCode $description @ ${failingUrl?.take(90)}")
                             }
                             override fun onReceivedHttpError(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?, errorResponse: android.webkit.WebResourceResponse?) {
-                                Diag.log("WV HTTP ${errorResponse?.statusCode} @ ${request?.url?.toString()?.take(90)}")
+                                val bodyTxt = try {
+                                    val st = errorResponse?.data?.readBytes()?.toString(Charsets.UTF_8) ?: ""
+                                    st.replace("\s+", " ").take(160)
+                                } catch (_: Throwable) { "" }
+                                Diag.log("WV HTTP ${errorResponse?.statusCode} @ ${request?.url?.toString()?.take(90)} body=$bodyTxt")
                             }
                         }
                         val ref = if (embedUrl.contains("ok.ru") || embedUrl.contains("rumble") || embedUrl.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
@@ -573,8 +620,9 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                     }
                 }, update = { wv ->
                     if (wv.url != embedUrl) {
-                        Diag.log("WV update -> $embedUrl")
-                        wv.loadUrl(embedUrl, mapOf("Referer" to "https://seriesdonghua.com/"))
+                        val ref2 = if (embedUrl.contains("ok.ru") || embedUrl.contains("rumble") || embedUrl.contains("dailymotion")) "https://seriesdonghua.com/" else "https://www.mundodonghua.com/"
+                        Diag.log("WV update -> $embedUrl ref=$ref2")
+                        wv.loadUrl(embedUrl, mapOf("Referer" to ref2))
                     }
                 }, modifier = Modifier.fillMaxSize())
             } else {
