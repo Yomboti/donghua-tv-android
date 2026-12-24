@@ -50,7 +50,16 @@ jobs:
             echo "AVISO: sin secretos de firma; release saldra sin firmar"
           fi
       - name: Validate bundled resolver JavaScript
-        run: node --check app/src/main/assets/kino_resolver.js
+        run: |
+          node --check app/src/main/assets/kino_resolver.js
+          node - <<'NODE'
+          globalThis.kino = { fetch: async () => ({ ok: false, status: 0, headers: {}, text: async () => "" }), crypto: {}, cookies: {}, storage: {}, sleep: async () => {}, log: () => {} };
+          require("./app/src/main/assets/kino_resolver.js");
+          if (typeof globalThis.__kinoResolverResolve !== "function") throw new Error("resolver entry point missing");
+          const test = globalThis.__kinoResolverNormalizeHost({ url: "https://mp4upload.com/embed-abc.html" });
+          if (!test || test.server !== "mp4upload") throw new Error("resolver registry failed: " + JSON.stringify(test));
+          console.log("Resolver bundle and host registry OK");
+          NODE
       - name: Build APKs
         run: |
           chmod +x gradlew
