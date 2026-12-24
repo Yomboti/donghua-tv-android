@@ -41,6 +41,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -476,7 +478,17 @@ fun DonghuaApp() {
             } else {
                 // ------- Serie: reproductor + episodios -------
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-                    PlayerBox(embedUrl, busy, status, s, curEp, embedList) { url ->
+                    PlayerBox(embedUrl, busy, status, s, curEp, embedList, onEpisodeEnded = {
+                        if (curEp < s.le) {
+                            val nxt = curEp + 1
+                            Diag.log("AUTO-NEXT episodio $curEp termino -> cargando $nxt")
+                            curEp = nxt
+                            scope.launch { loadEpisode(s, nxt) }
+                        } else {
+                            Diag.log("AUTO-NEXT era el ultimo episodio")
+                            status = "Serie terminada"
+                        }
+                    }) { url ->
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
                     if (embedList.size > 1) {
@@ -567,7 +579,7 @@ fun SeriesCard(item: SeriesItem, onClick: () -> Unit) {
 }
 
 @Composable
-fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, ep: Int, embeds: List<String>, openExternal: (String) -> Unit) {
+fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, ep: Int, embeds: List<String>, onEpisodeEnded: () -> Unit = {}, openExternal: (String) -> Unit) {
     val ctx = LocalContext.current
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var webView by remember { mutableStateOf<android.webkit.WebView?>(null) }
@@ -575,6 +587,25 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
         onDispose {
             player?.release(); player = null
             webView?.destroy(); webView = null
+        }
+    }
+    var autoNext by remember { mutableStateOf(true) }
+    var nextFiredFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(embedUrl, autoNext) {
+        if (embedUrl == null || !autoNext) return@LaunchedEffect
+        Diag.log("AUTO-NEXT vigilando fin de episodio (cada 2.5s)")
+        while (isActive) {
+            delay(2500)
+            val wv = webView ?: continue
+            val script = "(function(){try{var v=document.querySelector('video');if(v){if(v.ended)return 'ended';if(v.duration>0&&v.currentTime>0&&(v.duration-v.currentTime)<3)return 'ended';return 'playing';}var j=null;try{j=window.jwplayer&&jwplayer();}catch(e){}if(j){try{if(j.getState&&j.getState()==='idle')return 'ended';}catch(e){}}var dm=null;try{dm=window.DM&&DM.player;}catch(e){}if(dm&&dm.ended)return 'ended';return 'novideo';}catch(e){return 'novideo';}})()"
+            wv.evaluateJavascript(script) { result ->
+                val state = (result ?: "").trim().removeSurrounding("\"")
+                if (state == "ended" && nextFiredFor != embedUrl) {
+                    nextFiredFor = embedUrl
+                    Diag.log("AUTO-NEXT fin detectado en el reproductor")
+                    onEpisodeEnded()
+                }
+            }
         }
     }
     Column(Modifier.fillMaxWidth().background(Color.Black, RoundedCornerShape(16.dp))) {
@@ -661,10 +692,19 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
         ) {
             Column(Modifier.weight(1f)) {
                 Text("${s.t} — Episodio $ep", color = Txt, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(if (autoNext) "Siguiente automatico: SI (toca para quitar)" else "Siguiente automatico: NO (toca para poner)", color = if (autoNext) Color(0xFF8BE99B) else Mut, fontSize = 11.sp, modifier = Modifier.clickable { autoNext = !autoNext; Diag.log("AUTO-NEXT=${autoNext}") })
                 Text(status, color = Mut, fontSize = 11.sp)
             }
             val fallback = embeds.firstOrNull()
                 ?: (if (s.md.isNotEmpty()) mdEpUrl(s.md, ep) else sdEpUrl(s.sd, ep))
+            if (ep < s.le) {
+                Button(
+                    onClick = { Diag.log("Boton siguiente episodio"); onEpisodeEnded() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Acc2),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("Siguiente ep. $ep", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            }
+            Spacer(Modifier.width(8.dp))
             Button(
                 onClick = { openExternal(fallback) },
                 colors = ButtonDefaults.buttonColors(containerColor = Acc),
