@@ -1097,6 +1097,31 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                             }
                         }
                         webViewClient = object : android.webkit.WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: android.webkit.WebView?,
+                                request: android.webkit.WebResourceRequest?
+                            ): android.webkit.WebResourceResponse? {
+                                val mediaUrl = request?.url?.toString().orEmpty()
+                                val mediaPath = mediaUrl.substringBefore("?").lowercase()
+                                val isMedia = mediaPath.endsWith(".m3u8") || mediaPath.endsWith(".mp4") || mediaPath.endsWith(".mpd")
+                                if (isMedia && mediaUrl != embedUrl) {
+                                    val requestReferer = request?.requestHeaders?.entries
+                                        ?.firstOrNull { it.key.equals("referer", true) }?.value
+                                    val referer = requestReferer ?: embedUrl.orEmpty()
+                                    val headers = mapOf(
+                                        "Referer" to referer,
+                                        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+                                    )
+                                    Diag.log("WV NETWORK MEDIA candidate ${mediaUrl.take(130)}")
+                                    Handler(Looper.getMainLooper()).post {
+                                        if (capturedMediaFor != embedUrl && embedUrl != null) {
+                                            capturedMediaFor = embedUrl
+                                            onDirectMediaFound(mediaUrl, headers)
+                                        }
+                                    }
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
                             override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                 pageLoading = true
                                 pageError = null
