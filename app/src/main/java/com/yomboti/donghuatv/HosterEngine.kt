@@ -104,8 +104,8 @@ object HosterEngine {
     private fun absolute(raw: String, base: String): String? = runCatching { URL(URL(base), raw.replace("\\/", "/")).toString() }.getOrNull()
     suspend fun resolveDirect(candidate: HosterCandidate): DirectStream? = withContext(Dispatchers.IO) {
         val host = runCatching { URL(candidate.url).host.lowercase(Locale.ROOT) }.getOrDefault("")
-        val isWish = listOf("embedwish", "streamwish", "hlswish", "strwish", "wishembed", "hglink", "vibuxer").any { host.contains(it) }
-        val isHide = listOf("vidhide", "filelions", "dintezuvio", "minochinos", "morencius").any { host.contains(it) }
+        val isWish = listOf("embedwish", "streamwish", "hlswish", "strwish", "wishembed", "hglink", "vibuxer", "wishfast", "flaswish", "obeywish", "cdnwish", "playerwish", "streamhg", "cybervynx").any { host.contains(it) }
+        val isHide = listOf("vidhide", "filelions", "lionsflix", "kravaxxa", "dintezuvio", "minochinos", "morencius").any { host.contains(it) }
         if (!isWish && !isHide) return@withContext null
         val origin = runCatching { URL(candidate.url).let { "${it.protocol}://${it.host}" } }.getOrDefault(candidate.referer)
         val html = requestText(candidate.url, mapOf("Referer" to (candidate.referer.ifBlank { origin + "/" }), "User-Agent" to DESKTOP_UA)) ?: return@withContext null
