@@ -103,7 +103,7 @@ object HosterEngine {
         val keys = if (isWish) listOf("hls4", "hls2", "hls3") else listOf("hls4", "hls2")
         var found: String? = null
         for (key in keys) {
-            val pattern = Regex("""["']${key}["']\\s*:\\s*["']([^"']+)["']""")
+            val pattern = Regex("""["']${key}["']\s*:\s*["']([^"']+)["']""")
             val m = pattern.find(html)
             if (m != null) { found = m.groupValues[1].replace("\\/", "/"); break }
         }
