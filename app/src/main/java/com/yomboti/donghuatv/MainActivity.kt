@@ -933,7 +933,9 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
     var previousSystemUi by remember { mutableIntStateOf(0) }
     var previousWindowFlags by remember { mutableIntStateOf(activity?.window?.attributes?.flags ?: 0) }
     val resolvedMime = mediaHeaders["__mime"]
-    val isDirectMedia = resolvedMime != null || embedUrl?.substringBefore("?")?.lowercase()?.let { it.endsWith(".m3u8") || it.endsWith(".mp4") || it.endsWith(".mpd") } == true
+    val embedHost = runCatching { Uri.parse(embedUrl.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
+    val isRumbleEmbed = embedHost == "rumble.com" || embedHost.endsWith(".rumble.com")
+    val isDirectMedia = !isRumbleEmbed && (resolvedMime != null || embedUrl?.substringBefore("?")?.lowercase()?.let { it.endsWith(".m3u8") || it.endsWith(".mp4") || it.endsWith(".mpd") } == true)
     val directPlayer = remember(embedUrl, mediaHeaders) {
         if (!isDirectMedia) null else {
             val requestHeaders = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36") + mediaHeaders.filterKeys { !it.startsWith("__") }
@@ -1124,7 +1126,8 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                     (source.substringBefore("?").endsWith(".m3u8", true) ||
                      source.substringBefore("?").endsWith(".mp4", true) ||
                      source.substringBefore("?").endsWith(".mpd", true)) &&
-                    capturedMediaFor != embedUrl
+                    capturedMediaFor != embedUrl &&
+                    !isRumbleEmbed
                 ) {
                     capturedMediaFor = embedUrl
                     val embedPage = embedUrl ?: "https://www.mundodonghua.com/"
@@ -1243,7 +1246,7 @@ fun PlayerBox(embedUrl: String?, busy: Boolean, status: String, s: SeriesItem, e
                                 val mediaUrl = request?.url?.toString().orEmpty()
                                 val mediaPath = mediaUrl.substringBefore("?").lowercase()
                                 val isMedia = mediaPath.endsWith(".m3u8") || mediaPath.endsWith(".mp4") || mediaPath.endsWith(".mpd")
-                                if (isMedia && mediaUrl != embedUrl) {
+                                if (isMedia && mediaUrl != embedUrl && !isRumbleEmbed) {
                                     val requestReferer = request?.requestHeaders?.entries
                                         ?.firstOrNull { it.key.equals("referer", true) }?.value
                                     val referer = requestReferer ?: embedUrl.orEmpty()
