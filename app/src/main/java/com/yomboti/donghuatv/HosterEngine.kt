@@ -75,6 +75,15 @@ object HosterEngine {
         }
         return out.values.toList()
     }
+    private fun unpackPage(source: String): String {
+        return packerCall.findAll(source).mapNotNull { match ->
+            val payload = match.groupValues[1].replace("\\\\'", "'")
+            val radix = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            val words = match.groupValues[4].split("|")
+            runCatching { unpack(payload, radix, words) }.getOrNull()
+        }.joinToString("\\n")
+    }
+
     private fun unpack(payload: String, radix: Int, words: List<String>): String {
         require(radix in 2..62)
         fun number(token: String): Int {
@@ -100,14 +109,15 @@ object HosterEngine {
         if (!isWish && !isHide) return@withContext null
         val origin = runCatching { URL(candidate.url).let { "${it.protocol}://${it.host}" } }.getOrDefault(candidate.referer)
         val html = requestText(candidate.url, mapOf("Referer" to (candidate.referer.ifBlank { origin + "/" }), "User-Agent" to DESKTOP_UA)) ?: return@withContext null
+        val scan = html + "\n" + unpackPage(html)
         val keys = if (isWish) listOf("hls4", "hls2", "hls3") else listOf("hls4", "hls2")
         var found: String? = null
         for (key in keys) {
             val pattern = Regex("""["']${key}["']\s*:\s*["']([^"']+)["']""")
-            val m = pattern.find(html)
+            val m = pattern.find(scan)
             if (m != null) { found = m.groupValues[1].replace("\\/", "/"); break }
         }
-        if (found == null) found = Regex("""file\s*:\s*["']([^"']+\.m3u8[^"']*)["']""").find(html)?.groupValues?.get(1)
+        if (found == null) found = Regex("""file\s*:\s*["']([^"']+\.m3u8[^"']*)["']""").find(scan)?.groupValues?.get(1)
         val media = found?.let { absolute(it, origin) } ?: return@withContext null
         DirectStream(
             url = media,
