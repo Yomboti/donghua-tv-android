@@ -774,10 +774,22 @@ fun DonghuaApp() {
                             status = "Serie terminada"
                         }
                     }, onDirectMediaFound = { mediaUrl, headers ->
-                        Diag.log("WV MEDIA CAPTURE -> ${mediaUrl.take(120)}")
-                        embedUrl = mediaUrl
-                        playerHeaders = headers
-                        status = "Se detectó el flujo multimedia; cambiando al reproductor nativo."
+                        val originalHost = runCatching {
+                            Uri.parse(embedUrl.orEmpty()).host.orEmpty().lowercase()
+                        }.getOrDefault("")
+                        val keepOriginal = originalHost == "rumble.com" ||
+                            originalHost.endsWith(".rumble.com") ||
+                            originalHost == "dailymotion.com" ||
+                            originalHost.endsWith(".dailymotion.com")
+                        if (keepOriginal) {
+                            Diag.log("WV MEDIA CAPTURE BLOCKED host=$originalHost url=${mediaUrl.take(100)}")
+                            status = "Se mantiene el reproductor original del servidor."
+                        } else {
+                            Diag.log("WV MEDIA CAPTURE -> ${mediaUrl.take(120)}")
+                            embedUrl = mediaUrl
+                            playerHeaders = headers
+                            status = "Se detectó el flujo multimedia; cambiando al reproductor nativo."
+                        }
                     }) { url ->
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
