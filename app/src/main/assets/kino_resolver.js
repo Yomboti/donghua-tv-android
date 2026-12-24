@@ -2763,7 +2763,7 @@ async function resolveContent(ref) {
 }
 
 
-globalThis.__kinoResolverResolve = proto_resolver_resolve;
-globalThis.__kinoResolverNormalizeHost = proto_resolver_normalizeHost;
-globalThis.__kinoResolverUnpack = proto_resolver_unpack;
+globalThis.__kinoResolverResolve = (arg) => resolve(arg || {});
+globalThis.__kinoResolverNormalizeHost = (arg) => doNormalizeHost(arg || {});
+globalThis.__kinoResolverUnpack = (arg) => doUnpack(arg || {});
 globalThis.__kinoResolverReady = true;
